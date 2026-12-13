@@ -13,8 +13,16 @@ PROVIDERS={
     'compatible':('','',False),
 }
 
+
+class CloudLimit(ValueError):
+    """The provider refused for quota or rate reasons, so another backend can still answer.
+
+    A subclass of ValueError so every existing handler keeps working; only the fallback chain
+    needs to tell this apart from a bad key or an unsupported model.
+    """
+
 def detect_provider(key):
-    for prefix,provider in [('AIza','gemini'),('sk-ant-','anthropic'),('sk-or-','openrouter'),('sk-proj-','openai'),('sk-svcacct-','openai'),('gsk_','groq'),('xai-','xai')]:
+    for prefix,provider in [('AIza','gemini'),('AQ.','gemini'),('sk-ant-','anthropic'),('sk-or-','openrouter'),('sk-proj-','openai'),('sk-svcacct-','openai'),('gsk_','groq'),('xai-','xai')]:
         if key.startswith(prefix):return provider
     raise ValueError('This key format is ambiguous. Choose its provider manually; Sakura will not try your key on multiple services.')
 
@@ -36,7 +44,7 @@ def validate(provider,model='',endpoint='',vision=None):
     if vision is not None and type(vision) is not bool:raise ValueError('Choose whether this model supports images.')
     return base,model,default_vision if vision is None else vision
 
-def request(provider,model,key,messages,endpoint='',vision=False,summarizing=False,planning=False):
+def request(provider,model,key,messages,endpoint='',vision=False,summarizing=False,planning=False,*,max_tokens=None,timeout_seconds=45):
     if not key:raise ValueError(f'No API key saved for {provider}. Add it in Settings > AI.')
     base,model,_=validate(provider,model,endpoint,vision)
     if any(m.get('images') for m in messages) and not vision:
@@ -53,22 +61,26 @@ def request(provider,model,key,messages,endpoint='',vision=False,summarizing=Fal
             parts += [{'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+image}} for image in message.get('images',[])]
         converted.append({'role':message['role'],'content':parts if provider=='anthropic' or message.get('images') else message['content']})
     limit=4096 if planning else (2048 if summarizing else 1024)
+    if max_tokens is not None and not planning:limit=max(32,min(512,int(max_tokens)))
     if provider=='anthropic':
         route='/messages';headers={'x-api-key':key,'anthropic-version':'2023-06-01'}
         body={'model':model,'system':systems,'messages':converted,'max_tokens':limit}
     else:
         route='/chat/completions';headers={'Authorization':'Bearer '+key}
         body={'model':model,'messages':[{'role':'system','content':systems},*converted],'stream':False}
-        if planning and provider in ('openai','groq'):body['response_format']={'type':'json_object'}
+        if (planning or max_tokens is not None) and provider in ('openai','groq'):body['response_format']={'type':'json_object'}
         if provider=='openai':body['max_completion_tokens']=limit
         else:body['max_tokens']=limit
     try:
-        response=requests.post(base+route,headers=headers,json=body,timeout=(5,45),allow_redirects=False)
+        read_timeout=max(1,min(45,float(timeout_seconds)))
+        response=requests.post(base+route,headers=headers,json=body,timeout=(5,read_timeout),allow_redirects=False)
     except requests.RequestException:
         raise ValueError(f'{provider} could not be reached. Check your connection and endpoint.') from None
     if not response.ok:
         from cloud_diagnostics import provider_error
-        raise ValueError(provider_error(provider,response,key))
+        detail=provider_error(provider,response,key)
+        if response.status_code in (402,429):raise CloudLimit(detail)
+        raise ValueError(detail)
     try:
         data=response.json()
         from agent_usage import record_usage

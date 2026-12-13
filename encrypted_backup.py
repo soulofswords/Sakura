@@ -1,5 +1,6 @@
 """Password-encrypted local exports. No credentials, browsers or cloud sessions."""
 import json
+from contextlib import closing
 import os
 from pathlib import Path,PurePosixPath
 import secrets
@@ -46,16 +47,18 @@ def create(root,destination,password):
                 if not p.is_symlink() and p.resolve().is_relative_to(root) and allowed(p.relative_to(root).as_posix()):paths.append(p)
     total=sum(p.stat().st_size for p in paths)
     if total>MAX_BYTES or len(paths)>MAX_FILES:raise ValueError('This backup exceeds the 30 GiB / 60,000 file limit. Export smaller character libraries separately.')
-    if shutil.disk_usage(destination.parent).free<total*2+50*1024**2:raise ValueError('Not enough free disk space to build and encrypt this backup.')
-    with tempfile.TemporaryDirectory(prefix='.sakura-backup-',dir=destination.parent) as scratch:
-        scratch=Path(scratch);archive=scratch/'payload.zip'
+    snapshot_bytes=sum(p.stat().st_size for p in paths if p.suffix=='.sqlite3')
+    if shutil.disk_usage(destination.parent).free<total*2+snapshot_bytes+50*1024**2:raise ValueError('Not enough free disk space to build and encrypt this backup.')
+    scratch=Path(tempfile.mkdtemp(prefix='.sakura-backup-',dir=destination.parent))
+    try:
+        archive=scratch/'payload.zip';snap=0
         with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as output:
             for p in paths:
                 relative=p.relative_to(root).as_posix()
                 if p.suffix=='.sqlite3':
-                    snapshot=scratch/'snapshot.sqlite3'
-                    with sqlite3.connect(p.as_uri()+'?mode=ro',uri=True) as source,sqlite3.connect(snapshot) as target:source.backup(target)
-                    output.write(snapshot,relative);snapshot.unlink()
+                    snapshot=scratch/('snapshot-%d.sqlite3'%snap);snap+=1
+                    with closing(sqlite3.connect(p.as_uri()+'?mode=ro',uri=True)) as source,closing(sqlite3.connect(snapshot)) as target:source.backup(target)
+                    output.write(snapshot,relative)
                 else:output.write(p,relative)
         encrypted=scratch/'encrypted';encryptor=Cipher(algorithms.AES(key),modes.GCM(nonce)).encryptor();encryptor.authenticate_additional_data(header)
         with archive.open('rb') as source,encrypted.open('wb') as out:
@@ -63,6 +66,10 @@ def create(root,destination,password):
             for chunk in iter(lambda:source.read(1024**2),b''):out.write(encryptor.update(chunk))
             out.write(encryptor.finalize());out.write(encryptor.tag)
         os.link(encrypted,destination)  # exclusive final publication, never overwrite
+    finally:
+        # SQLite snapshots can stay open for a moment on Windows; never fail a
+        # completed backup because a scratch file cannot be unlinked yet.
+        shutil.rmtree(scratch,ignore_errors=True)
     return {'ok':True,'path':str(destination),'files':len(paths),'source_bytes':total}
 
 def restore(backup,parent,password):

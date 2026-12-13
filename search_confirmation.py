@@ -33,6 +33,14 @@ class SearchConsent:
         with self._lock:self.pending=None
 
     def offer(self,question,reply,language='English'):
+        from response_evidence import PRIVATE_MARKERS, SENSITIVE_TOPICS, CREATIVE_TASKS, FACT_SEEKING, conversational_request, medium_conversation
+        # An uncertain social reply is not permission to send private dialogue to Google.
+        if (not isinstance(question,str) or PRIVATE_MARKERS.search(question)
+                or SENSITIVE_TOPICS.search(question) or CREATIVE_TASKS.search(question)
+                or conversational_request(question) or medium_conversation(question)
+                or not FACT_SEEKING.search(question)):
+            self.clear()
+            return reply
         if not isinstance(reply,str) or not re.search(
                 r"(?:i (?:do not|don't|don’t) (?:know|have (?:this |that |the |a |any )?(?:verified |reliable |current )*(?:information|info|memory specification|specification|answer))|"
                 r"i (?:could not|couldn't|couldn’t|cannot|can't|can’t) verify|i['’]m not sure)",reply,re.I):

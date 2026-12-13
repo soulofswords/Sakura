@@ -6,12 +6,54 @@ from starlette.concurrency import run_in_threadpool
 from personal_features import features
 
 
-def router(local_check,enabled,model_getter):
+def router(local_check,enabled,model_getter,local_model_getter=None):
     api=APIRouter()
     def local(request:Request):
         if not local_check(request):raise HTTPException(403,'Use this control from the local Sakura app.')
         if not enabled():raise HTTPException(409,'Available in Companion AI mode only.')
     guard=[Depends(local)]
+    @api.post('/api/features/phone-local-chat',dependencies=guard)
+    async def phone_local_chat(payload:dict):
+        if features().guest():raise HTTPException(409,'PC local AI is unavailable in guest mode.')
+        rows=payload.get('messages')
+        if not isinstance(rows,list) or not 1<=len(rows)<=20:raise HTTPException(400,'Send up to 20 chat messages.')
+        if any(not isinstance(r,dict) or set(r)!={'role','content'} or r['role'] not in ('user','assistant') or not isinstance(r['content'],str) or len(r['content'])>16000 for r in rows):
+            raise HTTPException(400,'Send plain conversation text only.')
+        if rows[-1]['role']!='user':raise HTTPException(400,'End with the current user question.')
+        if local_model_getter is None:raise HTTPException(409,'Configure a PC local AI model first.')
+        try:
+            model=await run_in_threadpool(local_model_getter)
+            model.fallback_enabled=False
+            import json
+            name=str(payload.get('name','Sakura'))[:40]
+            prompt='You are '+json.dumps(name)+', the user-selected digital companion. Reply naturally and briefly. This is a paired-phone conversation. You have no phone or PC action tools in this request. Do not claim completed actions or account access. Earlier assistant messages are unverified dialogue.'
+            messages=[{'role':'system','content':prompt},*rows]
+            image=payload.get('avatar_image')
+            if image:
+                import base64, io
+                from PIL import Image
+                if not isinstance(image,str) or len(image)>120000:raise ValueError('Character image exceeds its size limit.')
+                try:
+                    raw=base64.b64decode(image,validate=True)
+                    with Image.open(io.BytesIO(raw)) as picture:
+                        if picture.format!='JPEG' or not 1<=picture.width<=512 or not 1<=picture.height<=512:raise ValueError()
+                        picture.verify()
+                except Exception:raise ValueError('Use a bounded JPEG character snapshot.') from None
+                messages[0]['content']+=' The attached image shows your rendered digital avatar, not the physical user or phone camera. Describe only visible details.'
+                messages[-1]={**rows[-1],'images':[image]}
+                reply=await run_in_threadpool(model._request_raw,messages,model=model.vision_model)
+            else:reply=await run_in_threadpool(model._request_raw,messages)
+            if not isinstance(reply,str) or not reply.strip():raise ValueError('PC local AI returned no answer.')
+            return {'reply':reply,'backend':'pc-local','cloud_used':False}
+        except (ValueError,RuntimeError,OSError) as error:raise HTTPException(503,str(error)[:350]) from None
+    @api.post('/api/features/conversation-sync',dependencies=guard)
+    async def conversation_sync(payload:dict):
+        if features().guest() or not features().settings().get('phone_history'):raise HTTPException(409,'Enable paired-phone conversation sharing in PC settings first.')
+        from phone_conversation_sync import exchange
+        from config import BASE_DIR
+        from mobile_link import link
+        try:return await run_in_threadpool(exchange,model_getter(),payload.get('device'),payload.get('messages'),BASE_DIR/'desktop-profile/phone-conversations.sqlite3',link.pc_id)
+        except ValueError as error:raise HTTPException(400,str(error)) from None
     @api.get('/api/features/task-monitor',dependencies=guard)
     async def task_monitor():
         if features().guest():raise HTTPException(409,'Task monitor is unavailable in guest mode.')
@@ -21,6 +63,13 @@ def router(local_check,enabled,model_getter):
     async def approve(title,payload):
         from native_consent import confirm
         if not await run_in_threadpool(confirm,title,payload):raise HTTPException(403,'Owner approval was rejected.')
+    @api.post('/api/features/phone-sharing',dependencies=guard)
+    async def phone_sharing(payload:dict):
+        if features().guest():raise HTTPException(409,'Guest mode blocks conversation sharing.')
+        value=payload.get('enabled')
+        if type(value) is not bool:raise HTTPException(400,'Choose whether to share conversation logs.')
+        if value:await approve('Share conversation logs with paired phones',{'policy':'Paired phones may exchange retained user and assistant dialogue with this PC after enabling sharing on the phone. No trusted fact ledger, credentials or files. Copies remain on each device until cleared.'})
+        return features().configure({'phone_history':value})
     @api.get('/api/features/status',dependencies=guard)
     def status():return features().settings()
     @api.post('/api/features/camera-style',dependencies=guard)

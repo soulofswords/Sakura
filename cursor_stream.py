@@ -18,7 +18,8 @@ def install_cursor_stream(app):
             same_origin = parsed.netloc.lower() == socket.headers.get('host', '').lower()
         except ValueError:
             local = same_origin = False
-        if not local or not same_origin or parsed.scheme not in ('http', 'https'):
+        from local_api_security import desktop_access_allowed
+        if not local or not same_origin or parsed.scheme not in ('http', 'https') or not desktop_access_allowed(socket):
             await socket.close(code=1008)
             return
         await socket.accept()

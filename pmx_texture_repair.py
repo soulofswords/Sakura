@@ -3,13 +3,43 @@
 No image or PMX bytes are changed. Callers save per-material path overrides.
 """
 from pathlib import Path
+from stat import FILE_ATTRIBUTE_REPARSE_POINT
+from struct import unpack
 from PIL import Image
+
+
+TEXTURE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.bmp', '.tga', '.dds', '.sph', '.spa'}
+
+
+def package_path(root, relative):
+    path = Path(relative)
+    if path.anchor or '..' in path.parts or ':' in str(relative):
+        raise ValueError('Texture references must stay inside this model package.')
+    target = root / path
+    for part in (target, *target.parents):
+        if not part.is_relative_to(root):
+            break
+        if part.is_symlink() or (part.exists() and getattr(part.stat(), 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError('Texture references cannot cross symbolic links or junctions.')
+    return target
 
 
 def inspect_image(file):
     try:
         if file.stat().st_size > 64 * 1024 * 1024:
             return {'status': 'unchecked', 'message': 'Image exceeds the 64 MB diagnostic limit.'}
+        with file.open('rb') as stream:
+            header = stream.read(29)
+        extension = file.suffix.lower()
+        is_bitmap = header.startswith(b'BM')
+        if not is_bitmap and extension not in TEXTURE_EXTENSIONS - {'.sph', '.spa'}:
+            return {'status': 'invalid', 'message': 'This format is unsupported by the PMX renderer.'}
+        if extension == '.png' and not is_bitmap:
+            if len(header) != 29 or header[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR':
+                return {'status': 'invalid', 'message': 'PNG header is invalid.'}
+            width, height, depth, color, compression, filters, interlace = unpack('>IIBBBBB', header[16:29])
+            if depth not in (8, 16) or color not in (0, 2, 6) or compression or filters or interlace or max(width, height) > 16384:
+                return {'status': 'invalid', 'message': 'Use a non-interlaced 8-bit or 16-bit grayscale, RGB, or RGBA PNG for PMX textures.'}
         with Image.open(file) as image:
             if image.width * image.height > 16777216:
                 return {'status': 'unchecked', 'message': 'Image exceeds the 4096 × 4096 diagnostic pixel limit.'}
@@ -44,7 +74,11 @@ class PackageTextures:
                     raise ValueError('Model folder exceeds the 10,000-entry automatic repair limit.')
                 if file.is_symlink() or '__MACOSX' in file.parts or file.name.startswith('._'):
                     continue
-                if file.is_file() and file.resolve().is_relative_to(self.root):
+                if file.is_file() and file.suffix.lower() in TEXTURE_EXTENSIONS:
+                    try:
+                        package_path(self.root, file.relative_to(self.root))
+                    except ValueError:
+                        continue
                     self.inventory.setdefault(file.name.casefold(), []).append(file)
         matches = self.inventory.get(name, [])
         if len(matches) > 20:

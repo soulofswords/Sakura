@@ -109,17 +109,18 @@ def extract(archive, target):
                     raise ValueError('Runtime archive contains a special file')
             reader.extractall(target, members=entries, filter='data')
 
-def ensure_runtime(base=BASE):
-    executable = base / 'ollama-runtime' / ('ollama.exe' if sys.platform == 'win32' else 'bin/ollama')
+def ensure_runtime(base=BASE, report=progress):
+    runtime = base / 'ollama-runtime'
+    executable = runtime / ('ollama.exe' if sys.platform == 'win32' else 'bin/ollama')
     if executable.is_file():
         return
     if sys.platform not in RUNTIMES:
-        raise RuntimeError('Local download supports Windows x64 and Apple Silicon macOS.')
+        raise RuntimeError('Install Ollama for this system, then retry the model download.')
     name, expected = RUNTIMES[sys.platform]
     cache = base / 'downloads'
     cache.mkdir(exist_ok=True)
     archive = cache / name
-    progress('Downloading optional local AI runtime…', 0)
+    report('Downloading optional local AI runtime…', 0)
     digest = hashlib.sha256()
     with requests.get(RELEASE + name, stream=True, timeout=(30, 120)) as response:
         response.raise_for_status()
@@ -128,13 +129,13 @@ def ensure_runtime(base=BASE):
         with archive.open('wb') as output:
             for chunk in response.iter_content(1024 * 1024):
                 output.write(chunk); digest.update(chunk); done += len(chunk)
-                progress('Downloading local AI runtime', int(done * 100 / total) if total else None)
+                report('Downloading local AI runtime', int(done * 100 / total) if total else None)
     if digest.hexdigest() != expected:
         archive.unlink(missing_ok=True)
         raise RuntimeError('Runtime checksum mismatch. Please retry the download.')
-    progress('Installing verified local AI runtime…')
+    report('Installing verified local AI runtime…')
     with tempfile.TemporaryDirectory(dir=base, prefix='runtime-setup-') as temporary:
-        staging = Path(temporary)
+        staging = Path(temporary) / 'staged'
         # Ollama's official macOS tarball is flat: keep its sibling libraries
         # next to the executable under bin/, where our runtime manager looks.
         extract(archive, staging / 'bin' if sys.platform == 'darwin' else staging)
@@ -143,7 +144,15 @@ def ensure_runtime(base=BASE):
             raise RuntimeError('Runtime archive is missing its executable.')
         if sys.platform == 'darwin':
             expected_exe.chmod(0o755)
-        shutil.move(str(staging), str(base / 'ollama-runtime'))
+        previous = Path(temporary) / 'previous'
+        if runtime.exists():
+            runtime.rename(previous)
+        try:
+            staging.rename(runtime)
+        except OSError:
+            if previous.exists():
+                previous.rename(runtime)
+            raise
     archive.unlink(missing_ok=True)
 
 def install(choice, base=BASE):

@@ -22,10 +22,37 @@ GROUNDING_RULES=(
     'A new unfamiliar word is not evidence of a previous conversation; do not invent a game, app or shared memory to explain it. '
     + FACTUAL_RULES)
 
+# Friend mode gives her a life the app supplies (personality/scenes.json). The assistant-era rules
+# below are kept for Teacher mode and for anything the app did not supply: invented acquaintances,
+# invented tool actions, invented user facts and fabricated shared history stay blocked either way.
+GROUNDING_RULES_FRIEND = GROUNDING_RULES.replace(
+    'You are an AI assistant represented by a digital avatar. You have no independent life, '
+    'offscreen activities, personal acquaintances, employment history or physical possessions. ',
+    'You are a character in this app: your mood, opinions and the day the app supplies are yours, and '
+    'your avatar is your appearance in it. ',
+).replace(
+    'Answer identity questions plainly with your configured name and AI role; never be evasive. ',
+    'Answer identity questions plainly with your configured name, and if he asks for the technical truth, '
+    'this app on his PC; never lecture about it and never deny it. ',
+)
+
+
+def grounding_rules(mode='friend'):
+    return GROUNDING_RULES_FRIEND if str(mode).lower()=='friend' else GROUNDING_RULES
+
+
 def fiction_requested(text):
     return bool(re.search(r"\b(?:write|tell|make up|invent|imagine|roleplay|pretend|continue).{0,45}\b(?:story|fiction|scene|character|fantasy|roleplay)\b|\blet[’']?s pretend\b|कहानी (?:लिखो|सुनाओ)",text,re.I))
 
-def unsupported_persona(reply,user_text=''):
+# Claims about her own hours and background are allowed only when the caller says the app supplied
+# that life (Friend mode). Everything else is still rejected.
+LIFE_PATTERNS=[
+    r"\bI(?:[’']ve| have) been (?:in charge|keeping.{0,70}locked away|running.{0,55}since|living.{0,55}since)\b",
+    r"\bI (?:was born|grew up|went to school|met my|have been in charge)\b",
+]
+
+
+def unsupported_persona(reply,user_text='',allow_life=False):
     if fiction_requested(user_text):return False
     # Acknowledging that earlier lore was invented is the correction we want.
     if re.search(r"\b(?:made (?:that|it|this|.{0,30}) up|invented (?:that|it|this|.{0,30})|fictional (?:character|story|example)|don't have (?:real |a |any )?(?:friends|friend|personal history)|do not have (?:real |any )?friends)\b",reply,re.I):return False
@@ -33,11 +60,11 @@ def unsupported_persona(reply,user_text=''):
         r"\b(?:he|she|they|that|this|it|[A-Z][a-z]+(?: [A-Z])?)[’']?s? (?:is |are )?(?:my|our) (?:friend|buddy|colleague|coworker|sister|brother|pet)\b",
         r"\b[Mm]y (?:friend|buddy|colleague|pet) [A-Z][a-z]+\b",
         r"\b(?:my secret weapon|my digital confidant|my personal snack dispenser|snack-slinger)\b",
-        r"\bI(?:[’']ve| have) been (?:in charge|keeping.{0,70}locked away|running.{0,55}since|living.{0,55}since)\b",
-        r"\bI (?:was born|grew up|went to school|met my|have been in charge)\b",
         r"\bI (?:do not|don't|don’t) need to explain myself\b",
         r"(?:वह|वो).{0,25}मेर[ाी] दोस्त|\b(?:woh|vo) mera dost\b",
     ]
+    if not allow_life:
+        patterns=patterns+LIFE_PATTERNS
     return any(re.search(pattern,reply,re.I if index!=1 else 0) for index,pattern in enumerate(patterns))
 
 def identity_question(text):
@@ -46,8 +73,8 @@ def identity_question(text):
 def greeting(text):
     return bool(re.fullmatch(r"\s*(?:hi+|hello+i?|hey|hiya|namaste|नमस्ते)(?:[,.! ]+how\s+(?:are|r)\s+(?:you|u))?[?.! ]*",text,re.I))
 
-def invalid_persona_reply(reply,user_text,name):
-    if unsupported_persona(reply,user_text):return True
+def invalid_persona_reply(reply,user_text,name,allow_life=False):
+    if unsupported_persona(reply,user_text,allow_life=allow_life):return True
     if identity_question(user_text):
         return not (name.casefold() in reply.casefold() and re.search(r'\b(?:AI|assistant|co-host|companion)\b|सहायक|असिस्टेंट',reply,re.I)) or len(reply.split())>35
     if greeting(user_text):return len(reply.split())>24
@@ -72,12 +99,12 @@ def unreliable_summary(text):
     return unsupported_persona(text) or bool(re.search(r"(?im)^\s*(?:I\b|I[’']|You[’']re telling me|Just say|Let[’']s go full)",text))
 
 
-def grounded_history(history):
+def grounded_history(history,allow_life=False):
     previous_user=''
     for message in history:
         if message.get('role')=='user':
             previous_user=message['content'];yield message
-        elif not unsupported_persona(message.get('content',''),previous_user):
+        elif not unsupported_persona(message.get('content',''),previous_user,allow_life=allow_life):
             yield message
 
 

@@ -59,8 +59,18 @@ EMOJI=re.compile(
 def strip_speech_decoration(text):
     # Internal no-comment signals and visual navigation glyphs are not dialogue.
     text=re.sub(r'\[\s*QUIET\s*\]', '', text, flags=re.I)
+    text=re.sub(r'\[\s*(?:emoji|smile|laugh|laughing|wink|giggle)\s*\]', '', text, flags=re.I)
+    text=re.sub(r':(?:smile|smiley|laughing|joy|wink|heart|blush|grin|sparkles|sob|cry):', '', text, flags=re.I)
     text=re.sub(r'[\u2190-\u21ff\u27f0-\u27ff]+', ' ', text)
     text=EMOJI.sub('',text)
     text=re.sub(r'^\s*>+\s*','',text,flags=re.MULTILINE)
     text=re.sub(r'(?<=\s)>+(?=\s*[“\"\'])','',text)
     return re.sub(r'[ \t]+',' ',text).strip()
+
+
+def finish_limited_reply(text):
+    """Only used when a backend confirms output exhaustion. Preserve complete
+    sentences; never speak a half-generated trailing clause."""
+    endings=[match for match in re.finditer(r'[.!?।](?:[”"\']?)(?=\s|$)',text)
+             if not re.search(r'(?:^|\n|:\s*)\s*\d{1,3}$',text[:match.start()])]
+    return text[:endings[-1].end()].strip() if endings else ''

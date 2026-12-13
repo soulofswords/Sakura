@@ -5,7 +5,7 @@ import math
 import re
 import sqlite3
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, ExitStack
 from pathlib import Path
 
 
@@ -40,13 +40,17 @@ class Knowledge:
             db.execute('CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(workspace UNINDEXED, source UNINDEXED, position UNINDEXED, body, vector UNINDEXED)')
     def connect(self):
         db=sqlite3.connect(self.path,timeout=5);db.execute('PRAGMA secure_delete=ON');return db
-    def index(self,workspace,source,text):
+    def index(self,workspace,source,text,*,transaction=None):
         if not isinstance(text,str) or not 1<=len(text)<=1_000_000:raise ValueError('Index one text source of up to one million characters.')
         if not isinstance(source,str) or not 1<=len(source)<=400:raise ValueError('Invalid knowledge source.')
         from agent_history import redact_text
         text=redact_text(text);workspace=str(Path(workspace).resolve());digest=hashlib.sha256(text.encode()).hexdigest()
         if self.path.stat().st_size>100*1024*1024:raise ValueError('The local evidence database reached 100 MB. Clear old sources first.')
-        with closing(self.connect()) as db,db:
+        with ExitStack() as stack:
+            db=transaction
+            if db is None:
+                db=stack.enter_context(closing(self.connect()))
+                stack.enter_context(db)
             old=db.execute('SELECT digest FROM sources WHERE workspace=? AND source=?',(workspace,source)).fetchone()
             if old and old[0]==digest:return {'ok':True,'unchanged':True,'source':source}
             if db.execute('SELECT count(*) FROM sources').fetchone()[0]>=2000 and not old:raise ValueError('Local knowledge index is full. Clear unneeded sources first.')

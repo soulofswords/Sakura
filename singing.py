@@ -3,8 +3,6 @@
 This is a small la-la melody, not a general song-generation model.
 """
 import re
-import numpy as np
-import soundfile as sf
 
 
 def requested(text):
@@ -16,6 +14,8 @@ def named_song(text):
 
 
 def make_vocalise(source,destination):
+    import numpy as np
+    import soundfile as sf
     samples,rate=sf.read(str(source),always_2d=True)
     samples=samples.mean(axis=1)
     active=np.flatnonzero(np.abs(samples)>.01)

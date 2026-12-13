@@ -9,6 +9,7 @@ import hashlib
 from model_rig_validation import pmx_bone_names, validate_humanoid_names, validate_vrm_glb
 
 MAX_BYTES = 512 * 1024 * 1024
+MAX_FILES = 5000
 
 
 def existing_package(root, stage, models, kind, bucket=None):
@@ -66,6 +67,7 @@ def import_package(root, files, model_format="auto", display_name='', identifier
     with tempfile.TemporaryDirectory(prefix='sakura-model-') as staging:
         stage = Path(staging)
         total = 0
+        file_count = 0
         for name, content in files:
             if name.lower().endswith('.zip'):
                 import io
@@ -75,7 +77,8 @@ def import_package(root, files, model_format="auto", display_name='', identifier
                         if member.is_dir():
                             continue
                         total += member.file_size
-                        if total > MAX_BYTES or len(archive.infolist()) > 5000:
+                        file_count += 1
+                        if total > MAX_BYTES or file_count > MAX_FILES:
                             raise ValueError('Model packages must be under 512 MB and 5,000 files.')
                         target = stage / relative
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -84,8 +87,9 @@ def import_package(root, files, model_format="auto", display_name='', identifier
             else:
                 relative = safe_path(name)
                 total += len(content)
-                if total > MAX_BYTES:
-                    raise ValueError('Model packages must be under 512 MB.')
+                file_count += 1
+                if total > MAX_BYTES or file_count > MAX_FILES:
+                    raise ValueError('Model packages must be under 512 MB and 5,000 files.')
                 target = stage / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
@@ -96,15 +100,23 @@ def import_package(root, files, model_format="auto", display_name='', identifier
             import json
             for descriptor in live2d:
                 metadata = json.loads(descriptor.read_text(encoding='utf-8-sig'))
+                if not isinstance(metadata,dict):
+                    raise ValueError('Live2D model settings must be a JSON object.')
                 references = metadata.get('FileReferences', {})
-                required = [references.get('Moc', '')] + references.get('Textures', [])
-                if not required[0] or not references.get('Textures'):
+                if not isinstance(references,dict):
+                    raise ValueError('Live2D FileReferences must be a JSON object.')
+                moc=references.get('Moc')
+                textures=references.get('Textures')
+                if not isinstance(moc,str) or not moc or not isinstance(textures,list) or not textures or any(not isinstance(item,str) or not item for item in textures):
                     raise ValueError('Live2D model must reference its MOC3 file and textures.')
+                required = [moc] + textures
                 for reference in required:
                     target = descriptor.parent / safe_path(reference)
                     if not target.is_file():
                         raise ValueError(f'Live2D asset is missing: {reference}')
-                if (descriptor.parent / safe_path(required[0])).read_bytes()[:4] != b'MOC3':
+                with (descriptor.parent / safe_path(moc)).open('rb') as source:
+                    header=source.read(4)
+                if header != b'MOC3':
                     raise ValueError('Live2D MOC3 file is invalid.')
             descriptor=live2d[0]
             existing=existing_package(root,stage,live2d,'live2d')

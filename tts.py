@@ -6,10 +6,9 @@ import os
 import uuid
 import copy
 import re
-from pathlib import Path
 from config import (
     TTS_BACKEND, KOKORO_VOICE, DEFAULT_VOICE_ID, canonical_voice_id,
-    TTS_RATE, TTS_PITCH, GPT_SOVITS_URL, AUDIO_DIR, VOICES_DIR,
+    TTS_RATE, TTS_PITCH, GPT_SOVITS_URL, AUDIO_DIR,
     VOICE_PRESETS, RVC_SERVER_URL, RVC_PITCH, RVC_INDEX_RATE,
 )
 
@@ -37,7 +36,13 @@ def polish_spoken_text(text):
     from spoken_text import clean_performance_markup, clean_news_for_speech, strip_speech_decoration
     text=strip_speech_decoration(clean_performance_markup(clean_news_for_speech(text)))
     text=re.sub(r'(?<=\d)\s*\*\s*(?=\d)',' times ',text)
+    # Remove OpenAmika-style emotion tags: [tag]"quoted text" -> quoted text
+    # Also handle legacy format: [tag](action)text -> text
+    # Main contract: [register_emotion]"quoted text" -> quoted text
+    text = re.sub(r'\[([^\]]+)\]"([^"]*)"', r'\2', text)
+    # Legacy parenthesized format: [tag](action)text -> text
     text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
+    text = re.sub(r'\[([^\]]+)\]', r'', text)  # Strip remaining bare tags
     # Keep human-readable source names, never dictate URL paths/query strings.
     from urllib.parse import urlsplit
     def source_name(match):
@@ -64,6 +69,7 @@ class TextToSpeech:
         self.current_rate = TTS_RATE
         self.current_pitch = TTS_PITCH
         self.selected_preset_id = DEFAULT_VOICE_ID
+        self.avatar_voice_mode = "automatic"
 
         # RVC Settings (.pth and .index)
         self.rvc_model = None
@@ -78,15 +84,17 @@ class TextToSpeech:
 
     # ── Configuration / Voice Switching API ────────────────────
     def set_voice_preset(self, preset_id: str, custom_pitch: str = None, custom_rate: str = None):
-        """Switch to one of the 10 voice presets or a custom voice."""
+        """Switch to one of the voice presets or a custom voice."""
         preset_id = canonical_voice_id(preset_id)
         self.selected_preset_id = preset_id
 
         if preset_id.startswith('system_'):
-            self.current_voice=preset_id
-            self.current_rate=custom_rate or '+0%'
-            self.current_pitch=custom_pitch or '+0Hz'
-            self.rvc_model=None;self.rvc_index=None
+            self.current_voice = preset_id
+            self.current_rate = custom_rate or '+0%'
+            self.current_pitch = custom_pitch or '+0Hz'
+            self.rvc_model = None
+            self.rvc_index = None
+            self.backend = "kokoro"  # system voices use local synthesis
             return
 
         # Check if it's one of the built-in presets
@@ -97,11 +105,14 @@ class TextToSpeech:
             self.current_pitch = custom_pitch or preset["pitch"]
             self.rvc_model = None
             self.rvc_index = None
-            print(f"  🎭 Switched Voice: {preset['name']} ({self.current_voice})")
+            # Set backend from preset (kokoro or gpt_sovits)
+            self.backend = preset.get("backend", "kokoro")
+            print(f"  🎭 Switched Voice: {preset['name']} ({self.current_voice}) backend={self.backend}")
         elif preset_id.startswith("rvc_") or (preset and preset["voice"] == "rvc"):
             # RVC voice requested
             self.selected_preset_id = preset_id
             self.current_voice = KOKORO_VOICE
+            self.backend = "kokoro"  # RVC uses kokoro as base
             print(f"  🎭 Switched to RVC Voice Mode ({preset_id})")
         else:
             # Unknown legacy cloud selections migrate to the local default.
@@ -109,6 +120,7 @@ class TextToSpeech:
             self.current_voice = KOKORO_VOICE
             self.rvc_model = None
             self.rvc_index = None
+            self.backend = "kokoro"
             if custom_rate: self.current_rate = custom_rate
             if custom_pitch: self.current_pitch = custom_pitch
 
@@ -124,28 +136,43 @@ class TextToSpeech:
     # ── public API ─────────────────────────────────────────────
     def speak(self, text: str):
         """Generate speech from *text* and play it."""
-        text = polish_spoken_text(text)
-        if not text:
-            return
-
-        if self.selected_preset_id.startswith('system_'):
-            self._play(self._generate_system(text))
-        elif self.backend == "kokoro":
-            self._play(_run_coroutine_safely(self._generate_kokoro_async,text))
-        elif self.backend == "gpt-sovits":
-            self._speak_sovits(text)
+        path = self.speak_to_file(text)
+        if path:
+            self._play(path)
 
     def speak_to_file(self, text: str) -> str | None:
         """Synchronous speech file generation."""
         return _run_coroutine_safely(self.speak_to_file_async, text)
 
-    async def speak_to_file_async(self, text: str) -> str | None:
+    async def speak_to_file_async(self, text: str, *, emotion=None, avatar_gender=None) -> str | None:
         """Asynchronous speech file generation for FastAPI."""
         text = polish_spoken_text(text)
         if not text:
             return None
 
         voice = copy.copy(self)
+        from companion_studio_settings import settings
+        from companion_performance import sentence_performance
+        from config import voice_language
+        studio_allowed = getattr(self, 'companion_studio_allowed', lambda: False)()
+        performance = sentence_performance(text, emotion) if studio_allowed else None
+        automatic_voice = self.avatar_voice_mode == "automatic"
+        if performance:
+            if automatic_voice and performance['voice']:
+                voice.set_voice_preset(performance['voice'])
+            match = re.fullmatch(r'([+-]?\d+)%', str(voice.current_rate))
+            baseline = int(match[1]) if match else 0
+            rate = max(-40, min(40, baseline + performance['rate']))
+            voice.current_rate = f'{round(rate):+d}%'
+            voice._phrase_pause = performance['pause']
+        if (automatic_voice and avatar_gender and self.backend == 'kokoro'
+                and not self.rvc_model and self.selected_preset_id.startswith('kokoro_')):
+            from voice_catalog import avatar_voice_preset
+            preset = avatar_voice_preset(self.selected_preset_id, avatar_gender)
+            if preset != voice.selected_preset_id:
+                voice.set_voice_preset(preset, voice.current_pitch, voice.current_rate)
+        if studio_allowed and not getattr(self, '_pronunciation_applied', False):
+            text = settings().pronounce(text, voice_language(voice.selected_preset_id))
         if voice.selected_preset_id.startswith('system_'):
             return await asyncio.to_thread(voice._generate_system, text)
         elif voice.backend == "kokoro":
@@ -153,7 +180,7 @@ class TextToSpeech:
             if voice.rvc_model:
                 out_file = await asyncio.to_thread(voice._apply_rvc_conversion, out_file)
             return out_file
-        elif voice.backend == "gpt-sovits":
+        elif voice.backend == "gpt_sovits":
             return await asyncio.to_thread(voice._generate_sovits, text)
         return None
 
@@ -204,7 +231,8 @@ class TextToSpeech:
             preset=next(p for p in VOICE_PRESETS if p['id']==DEFAULT_VOICE_ID)
         out=AUDIO_DIR / f"response_kokoro_{uuid.uuid4().hex}.wav"
         return await asyncio.to_thread(render_speech,text,out,voice=self.current_voice,
-            language=preset['language'],locale=preset['kokoro_language'],rate=self.current_rate)
+            language=preset['language'],locale=preset['kokoro_language'],rate=self.current_rate,
+            phrase_pause=getattr(self, '_phrase_pause', None))
 
     def _generate_system(self, text):
         from system_speech import render_system_speech, system_voice_presets
@@ -226,9 +254,20 @@ class TextToSpeech:
 
         out = str(AUDIO_DIR / f"response_{uuid.uuid4().hex}.wav")
         try:
+            # Determine language from preset ID (gpt_sovits_en/zh/ja)
+            sovits_lang = "en"
+            if self.selected_preset_id.startswith("gpt_sovits_"):
+                lang_code = self.selected_preset_id.split("_")[-1]
+                if lang_code in ("zh", "cn", "chinese"):
+                    sovits_lang = "zh"
+                elif lang_code in ("ja", "jp", "japanese"):
+                    sovits_lang = "ja"
+                elif lang_code in ("en", "english"):
+                    sovits_lang = "en"
+
             resp = requests.get(
                 GPT_SOVITS_URL,
-                params={"text": text, "text_language": "en"},
+                params={"text": text, "text_language": sovits_lang},
                 timeout=30,
             )
             with open(out, "wb") as f:

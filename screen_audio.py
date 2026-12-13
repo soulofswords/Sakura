@@ -23,7 +23,7 @@ def sources():
             for d in sd.query_devices() if d['max_input_channels'] > 0]
 
 
-def capture(source, stop, paused, seconds=4):
+def capture(source, stop, paused, seconds=4, *, keep_partial=False):
     """Read and drain short chunks, discarding any segment containing our speech."""
     chunks = []
     interrupted = False
@@ -42,7 +42,9 @@ def capture(source, stop, paused, seconds=4):
             with manager.open(format=pa.paFloat32, channels=channels, rate=rate, input=True,
                               input_device_index=device['index'], frames_per_buffer=count) as stream:
                 for _ in range(int(seconds * 10)):
-                    if stop.is_set(): return np.empty(0, dtype=np.float32)
+                    if stop.is_set():
+                        if keep_partial: break
+                        return np.empty(0, dtype=np.float32)
                     interrupted |= paused()
                     chunks.append(np.frombuffer(stream.read(count, exception_on_overflow=False), dtype=np.float32)
                                   .reshape(-1, channels).mean(axis=1))
@@ -54,7 +56,9 @@ def capture(source, stop, paused, seconds=4):
         count = int(rate * .1)
         with sd.InputStream(device=device[0], samplerate=rate, channels=1, dtype='float32') as stream:
             for _ in range(int(seconds * 10)):
-                if stop.is_set(): return np.empty(0, dtype=np.float32)
+                if stop.is_set():
+                    if keep_partial: break
+                    return np.empty(0, dtype=np.float32)
                 interrupted |= paused()
                 chunks.append(stream.read(count)[0].flatten())
     if interrupted or not chunks: return np.empty(0, dtype=np.float32)

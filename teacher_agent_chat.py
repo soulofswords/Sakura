@@ -4,43 +4,80 @@ import copy
 import threading
 import time
 from pathlib import Path
-from agent_runtime import runtime,digest
+from agent_runtime import runtime,digest,IMAGE_CREATION_REQUEST
 from native_consent import confirm as native_confirm
 
 
 class TeacherAgentChat:
     def __init__(self,agent=runtime):
         self.agent=agent;self.lock=threading.RLock();self.jobs={};self.latest={};self.pending={};self.schedules={}
+        from companion_task_control import CompanionTaskControls
+        self.controls=CompanionTaskControls(self)
 
-    def _worker(self,identifier,model,decision=None):
+    def _worker(self,identifier,model,decision=None,resume=False):
         try:
             if decision:
                 action,approved,expected=decision
                 result=self.agent.decide(action,approved,expected_digest=expected)
                 if not approved:return
                 if result.get('run',{}).get('status') in ('failed','cancelled','completed'):return
-            self.agent.plan(identifier,model)
+                if result.get('action',{}).get('tool')=='local_app.close':return
+                if result.get('action',{}).get('tool','').startswith('local_app.') and result.get('run',{}).get('companion_request',{}).get('kind') in ('inspect','page-action'):
+                    self._describe_page(identifier,model,result['action']['result']);return
+            if resume:self.agent.resume(identifier,model)
+            else:self.agent.plan(identifier,model)
         except Exception as error:
             with self.lock:self.jobs[identifier]['error']=str(error)[:350] if isinstance(error,ValueError) else 'Task planning failed. Open Agent mode for details; nothing is marked complete.'
         finally:
             with self.lock:self.jobs[identifier]['running']=False
 
-    def launch(self,identifier,model,decision=None):
+    def launch(self,identifier,model,decision=None,resume=False):
         with self.lock:
             if identifier in self.jobs and self.jobs[identifier]['running']:raise ValueError('This task is still planning or running.')
             self.jobs[identifier]={'running':True,'error':''}
-            thread=threading.Thread(target=self._worker,args=(identifier,model,decision),daemon=True,name='SakuraTeacherTask')
+            thread=threading.Thread(target=self._worker,args=(identifier,model,decision,resume),daemon=True,name='SakuraTeacherTask')
             self.jobs[identifier]['thread']=thread;thread.start()
         return self.status(identifier)
 
     def status(self,identifier):
         with self.lock:
-            if identifier not in self.jobs:raise ValueError('This is not a Companion chat task.')
-            job=self.jobs[identifier]
-            running=job['running'];error=job['error']
+            job=self.jobs.get(identifier,{})
+            running=job.get('running',False);error=job.get('error','')
         run=self.agent.state(identifier)
+        running=running or run['status'] in ('running','planning','pausing','cancelling')
         pending=next((s for s in reversed(run['steps']) if s.get('status')=='pending'),None)
-        return {'id':identifier,'run':run,'planning':running,'error':error,'pending':pending}
+        observation=run.get('companion_observation')
+        latest_view=next((s.get('result') for s in reversed(run['steps']) if s.get('tool','').startswith('local_app.') and isinstance(s.get('result'),dict) and s['result'].get('snapshot')),None)
+        if observation and latest_view and observation.get('snapshot')!=latest_view.get('snapshot'):observation=None
+        return {'id':identifier,'run':run,'planning':running,'error':error,'pending':pending,'observation':observation}
+
+    def prepare_inspection(self,identifier,text,model):
+        from agent_local_app import authorization
+        authorization(self.agent.state(identifier))
+        self.agent.reopen_for_companion(identifier,text,'inspect')
+        state=self.agent.propose(identifier,'local_app.inspect',{},'The user asked to inspect this task webpage from Companion.')
+        action=state['steps'][-1]
+        with self.lock:self.jobs[identifier]={'running':False,'error':''}
+        if self.agent._auto_allowed(action):self.launch(identifier,model,(action['id'],True,digest(action)))
+        return state
+
+    def page_action(self,identifier,tool,args,model):
+        if tool not in ('local_app.click','local_app.fill','local_app.scroll','local_app.drag'):raise ValueError('Choose an available task-page control.')
+        self.agent.reopen_for_companion(identifier,'Use the selected task-page control: '+tool,'page-action')
+        state=self.agent.propose(identifier,tool,args,'Requested through the Companion task webpage controls.')
+        action=state['steps'][-1]
+        with self.lock:self.jobs[identifier]={'running':False,'error':''}
+        if self.agent._auto_allowed(action):self.launch(identifier,model,(action['id'],True,digest(action)))
+        return self.controls.reply(state,'Task-page action prepared. Review it below if approval is required.')
+
+    def _describe_page(self,identifier,model,snapshot):
+        from agent_local_app import describe_view
+        reading=snapshot.get('visual_observation') or describe_view(model,self.agent.local_browser,identifier,snapshot)
+        with self.agent.lock:
+            run=self.agent.runs.get(identifier)
+            if not run or run['status'] in ('cancelled','cancelling','paused','pausing'):return
+            run['companion_observation']={**reading,'url':snapshot.get('url',''),'snapshot':snapshot.get('snapshot',''),'at':time.time()}
+            self.agent._save_runs()
 
     def decide(self,identifier,action,approved,model):
         if type(approved) is not bool:raise ValueError('Choose Approve or Reject.')
@@ -51,7 +88,7 @@ class TeacherAgentChat:
             with self.agent.lock:pending=copy.deepcopy(self.agent.actions.get(action))
             if not pending:raise ValueError('This action is no longer pending.')
             expected=digest(pending)
-            if not native_confirm('Run Companion Agent action',pending):raise ValueError('Native approval rejected. Nothing was executed.')
+            if self.agent.approval_policy()['mode']!='full' and not native_confirm('Run Companion Agent action',pending):raise ValueError('Native approval rejected. Nothing was executed.')
         return self.launch(identifier,model,(action,approved,expected))
 
     def schedule(self,identifier,approved):
@@ -72,9 +109,32 @@ class TeacherAgentChat:
             with self.lock:self.schedules.setdefault(identifier,proposal)
             raise
 
+    def default_workspace(self, cfg=None):
+        """Where a job asked for in chat runs when the request names no folder.
+
+        Asking for a folder before anything happens is what turned a spoken request into an
+        interrogation. Documents is the default; a saved setting wins, and a path in the
+        request still wins over both.
+        """
+        from pathlib import Path
+        saved = str((cfg or {}).get('agent_default_workspace') or '').strip()
+        for candidate in (saved, str(Path.home() / 'Documents'), str(Path.home())):
+            if not candidate:
+                continue
+            try:
+                if Path(candidate).expanduser().is_dir():
+                    return candidate
+            except OSError:
+                continue
+        return ''
+
     def handle(self,text,cfg,model,payload):
         if cfg.get('conversation_mode')!='teacher' or model is None or getattr(model,'tracking_only',False) is True:return None
         if any(payload.get(k) for k in ('screen_reaction','screen_observation','camera_reaction','ai_vtuber','attachments')):return None
+        try:
+            controlled=self.controls.handle(text,cfg,model,payload)
+            if controlled is not None:return controlled
+        except (ValueError,OSError) as error:return {'reply':str(error)[:500],'audio':None}
         channel='phone' if payload.get('phone') else 'desktop'
         with self.lock:latest=self.latest.get(channel);pending=self.pending.get(channel)
         if re.fullmatch(r'(?:show |check |what is |what is the |what\'s the )?(?:task status|agent task status)[?.! ]*',text,re.I) and latest:
@@ -94,6 +154,9 @@ class TeacherAgentChat:
         from conversation_modes import work_request
         # Calendar conversation already has a separate confirmation-based backend.
         if re.search(r'\b(?:calendar|birthday|meeting|appointment|interview|remind(?:er)?)\b',text,re.I) and not re.search(r'\b(?:app|application|script|website|bot|agent)\b',text,re.I):return None
+        # A Drive search is a read, answered by drive_chat; it must not become an Agent task.
+        from drive_chat import drive_request
+        if drive_request(text):return None
         path=re.search(r'(?i)([A-Z]:[\\/][^"\n]*?)(?:"|$)',text)
         goal=text
         if pending and time.monotonic()-pending['created']<900 and path:
@@ -101,25 +164,67 @@ class TeacherAgentChat:
         elif not work_request(text) or re.search(r'\b(?:dance|sing|voice|tracking|transparency|model|camera)\b',text,re.I):return None
         if payload.get('phone') and not (cfg.get('computer_control_enabled') and cfg.get('phone_system_access_enabled')):
             return {'reply':'Enable computer access and phone system access on the PC before creating a PC Agent task from the phone. Nothing has run.','audio':None}
-        providers=re.findall(r'\b(playwright|firecrawl|nuclei)\b',goal,re.I)
+        providers=re.findall(r'\b(playwright|nuclei)\b',goal,re.I)
         setup_requested=bool(providers and re.search(r'\b(?:install|add|set up|setup|enable|integrate)\b',goal,re.I))
         from config import BASE_DIR
         workspace=path.group(1).strip().rstrip(' .') if path else (str(BASE_DIR) if setup_requested else None)
+        working_in_default=False
+        if not workspace:
+            # The job runs instead of stalling on a folder question. A path in the request still wins,
+            # and an installation task keeps the install folder.
+            workspace=self.default_workspace(cfg)
+            working_in_default=bool(workspace)
         if not workspace:
             with self.lock:self.pending[channel]={'goal':goal,'created':time.monotonic()}
             return {'reply':'I can create an Agent task for that. Which folder should I use as its workspace? Send the full folder path, for example C:\\Users\\you\\Documents\\MyProject. I have not run the task yet.','audio':None}
         try:
             run=self.agent.new_run(goal,workspace,True)
-            with self.lock:
-                self.latest[channel]=run['id'];self.pending.pop(channel,None)
+            self.controls.select(run['id'],channel)
+            with self.lock:self.pending.pop(channel,None)
             if setup_requested and len(set(name.lower() for name in providers))==1:
                 provider=providers[0].lower()
                 self.agent.propose(run['id'],'integrations.setup',{'provider':provider},'Prepare the tool you asked to add; secrets must be entered in Connections, never chat.')
                 with self.lock:self.jobs[run['id']]={'running':False,'error':''}
                 return {'reply':'I prepared '+provider+' setup as an Agent task. Review and approve the step below. I will report it ready only after checking the result.','agent_task':{'id':run['id']},'audio':None}
             self.launch(run['id'],model)
-            return {'reply':'Created an Agent task and started planning. Progress and any required approvals appear below; changes have not been approved automatically.','agent_task':{'id':run['id']},'audio':None}
+            where=('' if not working_in_default else
+                   ' I am working in '+(Path(workspace).name or workspace)+'; name another folder any time and I will use it.')
+            return {'reply':'Created an Agent task and started planning.'+where+' Progress and any required approvals appear below; changes have not been approved automatically.','agent_task':{'id':run['id']},'audio':None}
         except (ValueError,OSError) as error:return {'reply':'I could not create that task: '+str(error)[:300],'audio':None}
+
+    def image_request(self,text,cfg,model,payload):
+        """Hand a "draw me an image" chat line to the Agent ComfyUI tools with a default image folder.
+
+        The GPU step is never auto-approved, so the task can be created in Friend mode too, not only
+        Teacher mode, without running anything: the user still clicks Approve on comfy.start and image.generate.
+        """
+        if model is None or getattr(model,'tracking_only',False) is True or not IMAGE_CREATION_REQUEST.search(text):return None
+        if payload.get('phone') and not (cfg.get('computer_control_enabled') and cfg.get('phone_system_access_enabled')):
+            return {'reply':'Enable computer access and phone system access on the PC before creating a PC Agent task from the phone. Nothing has run.','audio':None}
+        import comfy_tools
+        if not comfy_tools.available():
+            plan = comfy_tools.install_plan()
+            if not plan['ok']:
+                return {'reply': 'I can draw that with the ComfyUI on this PC, but nothing is installed here yet and '
+                                 'Sakura cannot install it in this folder: ' + ' '.join(plan['problems']) +
+                                 '. Nothing has run.', 'audio': None}
+            return {'reply': 'I can draw that with the ComfyUI on this PC, but ComfyUI is not installed here yet, so '
+                             'nothing has run. Sakura can install the official portable build for you: about ' +
+                             str(round(plan['bytes'] / 1e9, 1)) + ' GB to download and roughly 7 GB on disk at ' +
+                             plan['target'] + '. It still needs a checkpoint of its own before it can draw. Use the '
+                             'Install button below, and ask again once it says ready.',
+                    'comfy_install': plan, 'audio': None}
+        images_dir=self.agent.store_path.parent/'generated-images'
+        try:images_dir.mkdir(parents=True,exist_ok=True)
+        except OSError as error:return {'reply':'I could not make a folder for the image: '+str(error)[:200],'audio':None}
+        channel='phone' if payload.get('phone') else 'desktop'
+        try:
+            run=self.agent.new_run(text,str(images_dir),True)
+            self.controls.select(run['id'],channel)
+            with self.lock:self.pending.pop(channel,None)
+            self.launch(run['id'],model)
+            return {'reply':'I started an image task using the ComfyUI on this PC. Approve the GPU step below to draw it; the finished picture is saved in '+str(images_dir)+'.','agent_task':{'id':run['id']},'audio':None}
+        except (ValueError,OSError) as error:return {'reply':'I could not start that image: '+str(error)[:300],'audio':None}
 
 
 teacher_agent_chat=TeacherAgentChat()

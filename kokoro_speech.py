@@ -71,9 +71,6 @@ def prepare():
             options.inter_op_num_threads=1
             session=ort.InferenceSession(str(ASSETS_DIR/'kokoro-v1.0.int8.onnx'),sess_options=options,providers=['CPUExecutionProvider'])
             _engine=Kokoro.from_session(session,str(ASSETS_DIR/'voices-v1.0.bin'))
-            # Initialize the phonemizer and lazy inference kernels while the
-            # AI is still preparing its answer, rather than on its first word.
-            _engine.create('Ready.',voice='af_heart',lang='en-us')
             _set('ready','Local Kokoro is ready. Speech works offline.',100)
         except Exception as exc:
             _engine=None
@@ -82,19 +79,29 @@ def prepare():
         return status()
 
 
-def render_speech(text,path,*,voice='af_heart',language='English',locale='en-us',rate='+0%'):
+def render_speech(text,path,*,voice='af_heart',language='English',locale='en-us',rate='+0%',phrase_pause=None):
     prepare()
     import numpy as np
     import soundfile as sf
     match=re.fullmatch(r'([+-]?\d+)%',rate)
-    speed=max(.5,min(2,1+int(match[1])/100)) if match else 1.0
+    percent=int(match[1]) if match else 0
     if language=='English' and locale not in {'en-us','en-gb'}:raise ValueError('Choose an English Kokoro voice.')
     if language in {'Hindi','Hinglish'}:locale='hi'
     try:
         # Bound CPU contention when the chat pipeline prefetches phrases while
         # face tracking and the renderer are active.
         with _synthesis_lock:
-            samples,sample_rate=_engine.create(text,voice=voice,speed=speed,lang=locale)
+            if phrase_pause is None:
+                samples,sample_rate=_engine.create(text,voice=voice,speed=max(.5,min(2,1+percent/100)),lang=locale)
+            else:
+                from companion_performance import speech_phrases
+                chunks=[]
+                for phrase, phrase_rate, pause in speech_phrases(text, percent, phrase_pause):
+                    audio,sample_rate=_engine.create(phrase,voice=voice,speed=1+phrase_rate/100,lang=locale)
+                    chunks.append(np.asarray(audio,dtype=np.float32))
+                    if pause:
+                        chunks.append(np.zeros(round(sample_rate*pause),dtype=np.float32))
+                samples=np.concatenate(chunks)
         samples=np.asarray(samples,dtype=np.float32)
         if not samples.size or not np.isfinite(samples).all() or not np.any(np.abs(samples)>1e-5):
             raise RuntimeError('Kokoro returned empty or invalid speech.')

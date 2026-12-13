@@ -50,13 +50,16 @@ def installed_games():
         libraries = steam_root / 'steamapps/libraryfolders.vdf'
         try:
             roots.update(Path(value.replace('\\\\', '\\')) for value in re.findall(r'"path"\s+"([^"\n]+)"', libraries.read_text(encoding='utf-8')))
-        except OSError:
+        except (OSError, UnicodeError):
             pass
         for root in roots:
             for manifest in (root / 'steamapps').glob('appmanifest_*.acf'):
                 try:
                     fields = dict(re.findall(r'"([^"\n]+)"\s+"([^"\n]*)"', manifest.read_text(encoding='utf-8')))
-                    if fields.get('appid', '').isdigit() and fields.get('name'):
+                    folder = fields.get('installdir', '')
+                    if (fields.get('appid', '').isdigit() and fields.get('name') and folder
+                            and Path(folder).name == folder and folder not in ('.', '..')
+                            and (root / 'steamapps/common' / folder).is_dir()):
                         games.append({'name': fields['name'], 'url': 'steam://rungameid/' + fields['appid'], 'store': 'steam', 'install_dir': str(root / 'steamapps/common' / fields.get('installdir', ''))})
                 except (OSError, UnicodeError):
                     continue
@@ -65,14 +68,16 @@ def installed_games():
     for manifest in epic.glob('*.item'):
         try:
             data = json.loads(manifest.read_text(encoding='utf-8-sig'))
+            if not isinstance(data, dict) or data.get('bIsIncompleteInstall'):
+                continue
             identifier = data.get('AppName', '')
             namespace = data.get('CatalogNamespace', '')
             item = data.get('CatalogItemId', '')
             if all(re.fullmatch(r'[A-Za-z0-9_-]+', part or '') for part in (namespace, item, identifier)):
                 identifier = '%3A'.join((namespace, item, identifier))
-            if data.get('DisplayName') and re.fullmatch(r'[A-Za-z0-9_%:-]+', identifier) and Path(data.get('InstallLocation', '')).is_dir():
+            if data.get('DisplayName') and re.fullmatch(r'[A-Za-z0-9_%:-]+', identifier) and data.get('InstallLocation') and Path(data['InstallLocation']).is_absolute() and Path(data['InstallLocation']).is_dir():
                 games.append({'name': data['DisplayName'], 'url': 'com.epicgames.launcher://apps/' + identifier + '?action=launch&silent=true', 'store': 'epic', 'install_dir': data['InstallLocation']})
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):
             continue
     return games
 
@@ -82,7 +87,7 @@ def normalize_game_name(value):
     for word, digit in {'one':'1', 'two':'2', 'three':'3', 'four':'4', 'five':'5', 'six':'6', 'seven':'7', 'eight':'8', 'nine':'9', 'ten':'10'}.items():
         value = re.sub(r'\b' + word + r'\b', digit, value)
     value = re.sub(r'\bleft for dead\b', 'left 4 dead', value)
-    compact = re.sub(r'[^a-z0-9]', '', value)
+    compact = ''.join(character for character in value.casefold() if character.isalnum())
     return {'l4d2':'left4dead2', 'l4d':'left4dead'}.get(compact, compact)
 
 
@@ -139,3 +144,21 @@ def run_steam_command(command, computer_access):
     except OSError:
         return "I couldn't start Steam. Try opening Steam manually once."
     return 'Opening your Steam library.' if steam_only else f"Launching {selected['name']} from Steam."
+
+
+def launch_installed_game(game):
+    store, url = game['store'], game['url']
+    if store == 'steam' and re.fullmatch(r'steam://rungameid/[0-9]+', url):
+        executable = steam_executable()
+    elif store == 'epic' and re.fullmatch(r'com\.epicgames\.launcher://apps/[A-Za-z0-9_%:-]+\?action=launch&silent=true', url):
+        executable = epic_executable()
+    else:
+        return 'That installed game has an invalid launcher shortcut.'
+    if executable is None:
+        return 'I could not find the game launcher on this computer.'
+    args = ['/usr/bin/open', '-a', str(executable)] if sys.platform == 'darwin' else [str(executable)]
+    try:
+        subprocess.Popen([*args, url], shell=False)
+    except OSError:
+        return 'I could not start the game launcher.'
+    return f"Launching {game['name']}."

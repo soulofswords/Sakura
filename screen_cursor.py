@@ -19,7 +19,9 @@ def _windows_position():
         return None
     left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
     width, height = max(1, user32.GetSystemMetrics(78)), max(1, user32.GetSystemMetrics(79))
-    return {'x': (point.x - left) / width * 2 - 1, 'y': (point.y - top) / height * 2 - 1}
+    return {'x': (point.x - left) / width * 2 - 1, 'y': (point.y - top) / height * 2 - 1,
+            'screen_x': point.x, 'screen_y': point.y,
+            'desktop_width': width, 'desktop_height': height}
 
 
 def position():

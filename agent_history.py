@@ -17,15 +17,18 @@ MAX_RECORD_BYTES=65536
 MAX_RECORDS=1000
 PRIVATE_KEYS={'bindings','approval_digest','schema_hash','token','api_key','password','client_secret','authorization','access_token','refresh_token','env'}
 PRIVATE_NAMES={re.sub(r'[^a-z0-9]','',key) for key in PRIVATE_KEYS}
-SECRET_ASSIGNMENT=re.compile(r'''(?ix)(?<![\w.-])(["']?[\w.-]{0,128}(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|bot[_-]?token|secret)[\w.-]{0,128}["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]\r\n]+)''')
-SECRET_TOKEN=re.compile(r'(?i)\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b')
+SECRET_ASSIGNMENT=re.compile(r'''(?ix)(?<![\w.-])(["']?(?:[\w.-]{0,128}(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|bot[_-]?token|secret)[\w.-]{0,128}|token|pin|otp|cvv)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]\r\n]+)''')
+SECRET_TOKEN=re.compile(r'(?i)\b(?:sk-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|AQ\.[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b')
+SECRET_PROSE=re.compile(r'(?i)(\b(?:password|passphrase|pin|otp|cvv|secret|api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|private[\s_-]?key|key|token)\s+(?:is|are)\s+)[^\s,;]+')
 
 
 def redact_text(value):
-    value=re.sub(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)','[REDACTED PRIVATE KEY]',value)
+    value=re.sub(r'(?<=[A-Za-z])[\u200b-\u200d\u2060\ufeff]+(?=[A-Za-z\s:=])','',value)
+    value=re.sub(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)','[REDACTED PRIVATE KEY]',value,flags=re.I)
     value=re.sub(r'(?i)\b(Bearer\s+|Basic\s+)[A-Za-z0-9+/_.=:-]+',r'\1[REDACTED]',value)
     value=re.sub(r'(?i)(https?://)[^\s/@:]+:[^\s/@]+@',r'\1[REDACTED]@',value)
     value=SECRET_ASSIGNMENT.sub(lambda match:match[1]+'[REDACTED]',value)
+    value=SECRET_PROSE.sub(lambda match:match[1]+'[REDACTED]',value)
     return SECRET_TOKEN.sub('[REDACTED]',value)
 
 
@@ -48,7 +51,7 @@ class AgentHistory:
         db.execute('PRAGMA secure_delete=ON')
         db.execute('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, created REAL, workspace TEXT, goal TEXT, status TEXT, record TEXT)')
         db.execute('CREATE VIRTUAL TABLE IF NOT EXISTS session_search USING fts5(id UNINDEXED, text, tokenize="unicode61")')
-        if db.execute('PRAGMA user_version').fetchone()[0]<1:
+        if db.execute('PRAGMA user_version').fetchone()[0]<3:
             with db:
                 rows=db.execute('SELECT id,record FROM sessions').fetchall()
                 for identifier,encoded in rows:
@@ -57,7 +60,7 @@ class AgentHistory:
                                (record.get('goal',''),record.get('workspace',''),json.dumps(record,ensure_ascii=False),identifier))
                 db.execute('DELETE FROM session_search')
                 db.execute('INSERT INTO session_search(id,text) SELECT id,record FROM sessions')
-                db.execute('PRAGMA user_version=1')
+                db.execute('PRAGMA user_version=3')
             # Remove old FTS pages/freelist contents after redacting the archive.
             db.execute('VACUUM')
         return db

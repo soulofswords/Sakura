@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from live2d_vts import load_vtube_configs
+
 
 def discover_live2d_expressions(model_file: Path) -> list[dict[str, str]]:
     """Return expression files with useful display names, including unreferenced exp3 files."""
@@ -30,13 +32,7 @@ def discover_live2d_expressions(model_file: Path) -> list[dict[str, str]]:
     # VTube Studio stores its actions in a companion .vtube.json. Use those
     # labels when present; many exports leave Name blank, so CDI names are the
     # next source of friendly labels.
-    for config in sorted(root.glob("*.vtube.json")):
-        try:
-            data = json.loads(config.read_text(encoding="utf-8-sig"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            continue
-        if not isinstance(data, dict):
-            continue
+    for data in load_vtube_configs(model_file):
         hotkeys = data.get("Hotkeys")
         for hotkey in hotkeys if isinstance(hotkeys, list) else []:
             filename = hotkey.get("File") if isinstance(hotkey, dict) else None

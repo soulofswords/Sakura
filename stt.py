@@ -19,11 +19,22 @@ class SpeechToText:
         from faster_whisper import WhisperModel
 
         print(f"  🎤 Loading Whisper ({WHISPER_MODEL}) on {WHISPER_DEVICE}...")
-        self.model = WhisperModel(
-            WHISPER_MODEL,
-            device=WHISPER_DEVICE,
-            compute_type=WHISPER_COMPUTE,
-        )
+        try:
+            # Reading the cached model must not depend on the hub client: huggingface_hub
+            # builds it from the proxy variables before it looks at the cache, and one
+            # malformed NO_PROXY entry (an IPv6 literal) aborts the whole load.
+            self.model = WhisperModel(
+                WHISPER_MODEL,
+                device=WHISPER_DEVICE,
+                compute_type=WHISPER_COMPUTE,
+                local_files_only=True,
+            )
+        except Exception:
+            self.model = WhisperModel(
+                WHISPER_MODEL,
+                device=WHISPER_DEVICE,
+                compute_type=WHISPER_COMPUTE,
+            )
         print("  🎤 Whisper ready!")
         # Speech recognition remains usable even if the optional silence
         # detector cannot load (for example after a broken package install).

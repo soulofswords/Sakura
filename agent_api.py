@@ -12,6 +12,7 @@ from config import BASE_DIR
 from agent_runtime import runtime
 from agent_linkedin import linkedin
 from agent_calendar import google_calendar
+from agent_google import workspace_agent, verify_workspace_mcp
 from native_consent import confirm as native_confirm
 
 
@@ -68,7 +69,7 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
         finally:
             # One attempt each, in order: a hung automation thread must not leave the messaging
             # pollers running or a browser worker holding a live page after the window closes.
-            for stopper in (workbench.stop,automations.stop,owner_library.close,telegram.stop,gateways.stop,runtime.browser.close):
+            for stopper in (workbench.stop,automations.stop,owner_library.close,telegram.stop,gateways.stop,runtime.browser.close,runtime.local_browser.close):
                 try:stopper()
                 except Exception:pass
     router.lifespan_context=automation_lifespan
@@ -103,7 +104,7 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
             if isinstance(error,ValidationError):message='Tool arguments do not match the registered schema: '+error.message[:300]
             elif isinstance(error,(ValueError,FileNotFoundError,PermissionError,RuntimeError)):message=str(error)[:1200]
             elif isinstance(error,ImportError):message='The MCP runtime is missing. Install requirements-agent.txt in the app Python environment.'
-            else:message='The operation failed. Check the connection and retry; no automatic retry was sent.'
+            else:message='The operation failed ('+type(error).__name__+'). Check the connection and retry; no automatic retry was sent.'
             raise HTTPException(400,message) from None
     guard=[Depends(authorize)]
 
@@ -127,8 +128,14 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
         return Response(image, media_type='image/png', headers={
             'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'})
 
-    async def consent(title,details):
-        if runtime.approval_policy()['mode']=='full':return
+    @router.get('/api/agent/local-browser/{identifier}/preview', dependencies=guard)
+    async def local_browser_preview(identifier:str):
+        await call(runtime.state,identifier)
+        image=await call(runtime.local_browser.preview,identifier)
+        return Response(image,media_type='image/png',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+    async def consent(title,details,task_id=None):
+        if runtime.effective_approval_mode(task_id)=='full':return
         if not await call(native_confirm,title,details):
             raise HTTPException(403,'The native approval was rejected. Nothing was executed.')
 
@@ -189,13 +196,13 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
     @router.post('/api/agent/integrations/configure',dependencies=guard)
     async def integrations_configure(payload:dict):
         from agent_integrations import configure
-        if set(payload)-{'firecrawl_key','clear_firecrawl','scan_origins'}:raise HTTPException(400,'Unexpected integration fields.')
+        if set(payload)-{'scan_origins'}:raise HTTPException(400,'Unexpected integration fields.')
         if payload.get('scan_origins'):await consent('Authorize security testing origins',{'origins':payload['scan_origins'],'scope':'Only scan applications you own or are authorized to test. Approved Agent scans may make active HTTP requests.'})
         return await call(configure,payload)
 
     @router.post('/api/agent/integrations/{provider}/setup',dependencies=guard)
     async def integration_setup(provider:str):
-        if provider not in ('playwright','firecrawl','nuclei'):raise HTTPException(400,'Unknown integration.')
+        if provider not in ('playwright','nuclei'):raise HTTPException(400,'Unknown integration.')
         run=await call(runtime.new_run,'Set up '+provider+' for Sakura Agent',str(BASE_DIR),False)
         return await call(runtime.propose,run['id'],'integrations.setup',{'provider':provider},'Install or prepare the requested integration; verify status before claiming it is ready.')
 
@@ -203,7 +210,7 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
     async def approval_policy_update(payload:dict):
         if set(payload)!={'mode'} or payload.get('mode') not in ('ask','balanced','full'):raise HTTPException(400,'Choose a valid approval mode.')
         mode=payload['mode']
-        if mode=='balanced':await consent('Change Agent access',{'mode':mode,'scope':'All Agent tasks in this app session; resets on restart.',
+        if mode=='balanced':await consent('Change Agent access',{'mode':mode,'scope':'All Agent tasks, now and after a restart; resets when you clear task history.',
             'permissions':('Automatically run workspace reads and public web lookups; changes, commands and unknown MCP tools still require review.' if mode=='balanced' else 'Automatically run tools, file edits, commands and connected MCP actions. Commands run with your Windows permissions. Existing workspace validation still applies.'),
             'read_only_steps':'Automatic execution also requires the task’s auto-continue switch.'})
         return runtime.set_approval_mode(mode)
@@ -225,7 +232,8 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
         from agent_starter_skills import describe
         providers=await call(provider_status) if provider_status else []
         native=await call(local_ai.status)
-        providers=[{'id':'sakura-native','label':'Sakura Local AI · '+(native['loaded'] or 'load a model'),'ready':bool(native['loaded'])},*providers]
+        providers=[{'id':'sakura-native','label':'Sakura Local AI · '+(native['loaded'] or 'load a model'),'ready':bool(native['loaded'])},
+                   {'id':'colibri','label':'Colibri · Qwen MoE','ready':bool(native.get('loaded') and native.get('engine')=='colibri')},*providers]
         return {'connections':runtime.connections.public(),'tools':runtime.catalog(),
                 'providers':[{'id':'auto','label':'Auto · measured model routing','ready':True},*providers],'automations':automations.list(),'library_sync':owner_library.status(),
                 'skills':describe(await call(runtime.skills.list)),'learning':await call(runtime.learning.status),
@@ -350,7 +358,8 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
             from conversation_modes import teacher_prompt
             # This route only exists in the Agent panel, so the refusal has to name its goal box.
             raise HTTPException(409,teacher_prompt(agent=True))
-        return await call(runtime.new_run,payload.get('goal'),payload.get('workspace'),payload.get('auto_continue',True))
+        return await call(runtime.new_run,payload.get('goal'),payload.get('workspace'),payload.get('auto_continue',True),
+                          payload.get('approval_mode'),payload.get('shell_scope','host_allowed'),payload.get('read_only',False))
 
     @router.delete('/api/agent/tasks',dependencies=guard)
     async def clear_tasks():return await call(runtime.clear_history)
@@ -515,11 +524,35 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
         if set(payload)-{'markdown','source'}:raise HTTPException(400,'Invalid skill import.')
         return await call(runtime.skills.import_markdown,payload.get('markdown'),payload.get('source','uploaded SKILL.md'))
 
+    @router.post('/api/agent/skills/import-bundles',dependencies=guard)
+    async def import_skill_bundles():
+        imported=await call(runtime.skills.import_bundles)
+        return {'ok':True,'imported':imported,'folder':str(runtime.skills.export_dir)}
+
+    @router.post('/api/agent/skills/export-all',dependencies=guard)
+    async def export_all_skills():
+        items=await call(runtime.skills.list)
+        written=[]
+        for item in items:
+            path=await call(runtime.skills.export_bundle,item)
+            written.append(path.name)
+        return {'ok':True,'count':len(written),'files':written,'folder':str(runtime.skills.export_dir)}
+
+    @router.post('/api/agent/skills/{name}/export',dependencies=guard)
+    async def export_skill(name:str):
+        path=await call(runtime.skills.export_skill,name)
+        return {'ok':True,'name':name,'file':path.name,'folder':str(runtime.skills.export_dir)}
+
     @router.post('/api/agent/skills/learn',dependencies=guard)
     async def learn_skill(payload:dict):
         if set(payload)-{'run_id','name'}:raise HTTPException(400,'Invalid learn request.')
         from agent_starter_skills import learn_completed
         return await call(learn_completed,runtime.skills,runtime.state(payload.get('run_id')),payload.get('name'))
+
+    @router.put('/api/agent/skills/{name}',dependencies=guard)
+    async def update_skill(name:str,payload:dict):
+        if set(payload)-{'instructions'}:raise HTTPException(400,'Invalid skill update.')
+        return await call(runtime.skills.update,name,payload.get('instructions'))
 
     @router.delete('/api/agent/skills/{name}',dependencies=guard)
     async def delete_skill(name:str):return await call(runtime.skills.delete,name)
@@ -538,7 +571,7 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
             with runtime.lock:action=copy.deepcopy(runtime.actions.get(identifier))
             if not action or action.get('status')!='pending':raise HTTPException(400,'This approval is no longer pending.')
             expected=digest(action)
-            await consent('Run Agent action',{'action':action,'remember_exact_command':payload.get('remember',False)})
+            await consent('Run Agent action',{'action':action,'remember_exact_command':payload.get('remember',False)},action.get('run_id'))
         return await call(runtime.decide,identifier,payload['approve'],payload.get('remember',False),expected_digest=expected)
 
     @router.delete('/api/agent/permissions/{identifier}',dependencies=guard)
@@ -549,6 +582,14 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
 
     @router.post('/api/agent/tasks/{identifier}/pause',dependencies=guard)
     async def pause(identifier:str):return await call(runtime.pause,identifier)
+
+    @router.post('/api/agent/tasks/{identifier}/reconcile',dependencies=guard)
+    async def reconcile(identifier:str,payload:dict):
+        return await call(runtime.reconcile_outcome,identifier,payload.get('step_id'),payload.get('outcome'),payload.get('evidence'))
+
+    @router.post('/api/agent/tasks/{identifier}/verify-outcome',dependencies=guard)
+    async def verify_outcome(identifier:str,payload:dict):
+        return await call(runtime.verify_outcome,identifier,payload.get('step_id'))
 
     @router.post('/api/agent/tasks/{identifier}/resume',dependencies=guard)
     async def resume(identifier:str,payload:dict):
@@ -580,6 +621,26 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
         if error or not code:raise HTTPException(400,'LinkedIn sign-in was cancelled or permissions were not granted.')
         await call(linkedin.callback,state,code)
         return HTMLResponse('<meta charset="utf-8"><h2>LinkedIn connected</h2><p>Reading your profile or publishing still needs action approval.</p><a href="/agent">Return to the Agent workspace</a>',headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+
+    @router.get('/api/agent/google-workspace/status',dependencies=guard)
+    async def workspace_status():
+        return await call(workspace_agent.status)
+
+    @router.post('/api/agent/google-workspace/configure',dependencies=guard)
+    async def workspace_configure(payload:dict):
+        return await call(workspace_agent.configure,payload.get('client_id',''),payload.get('client_secret',''))
+
+    @router.post('/api/agent/google-workspace/connect',dependencies=guard)
+    async def workspace_connect():
+        return {'url':await call(workspace_agent.authorize)}
+
+    @router.post('/api/agent/google-workspace/disconnect',dependencies=guard)
+    async def workspace_disconnect():
+        return await call(workspace_agent.disconnect)
+
+    @router.post('/api/agent/google-workspace/verify',dependencies=guard)
+    async def workspace_verify():
+        return await call(verify_workspace_mcp)
 
     @router.post('/api/agent/calendar/configure',dependencies=guard)
     async def calendar_config(payload:dict):

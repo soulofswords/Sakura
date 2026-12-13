@@ -5,6 +5,8 @@ QUESTION=re.compile(r"\b(?:what|which)\s+(?:(?:ai|llm|language|local|cloud)\s+)?
 
 def identity_reply(text,model,settings):
     if not QUESTION.search(str(text)):return None
+    from companion_dialogue import active_model
+    model=active_model(model)
     def field(name,fallback=''):
         value=getattr(model,name,None)
         return value[:160] if isinstance(value,str) and value else str(fallback or '')[:160]

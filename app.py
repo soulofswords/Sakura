@@ -1,4 +1,3 @@
-import math
 """
 🌸 Sakura — GUI Backend (FastAPI + Uvicorn)
 Run:  python app.py
@@ -7,7 +6,6 @@ Opens a browser window with the 3D anime assistant.
 import os
 import asyncio
 import sys
-import glob
 import tempfile
 import uuid
 import webbrowser
@@ -29,13 +27,11 @@ if hasattr(sys.stdout, 'reconfigure'):
     except Exception:
         pass
 
-from fastapi import FastAPI, UploadFile, File, Form, Request
+from fastapi import FastAPI, UploadFile, File, Form, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
-from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 import re
-import uvicorn
 import gui_server
 from product import EDITION, INSTALLATION_ID
 from credentials import get_gemini_key, set_gemini_key
@@ -85,7 +81,7 @@ def get_settings():
     default = {
         "llm_provider": "ollama",
         "ollama_model": OLLAMA_MODEL,
-        "game_ollama_model": "", "game_cloud_auto_enabled": True, "game_play_mode": "singleplayer",
+        "game_ollama_model": "", "game_cloud_auto_enabled": True, "game_play_mode": "singleplayer", "game_vram_auto_close_enabled": True,
         "ollama_models_folder": "",
         "ollama_context": 4096,
         "gemini_fallback_enabled": False,
@@ -96,7 +92,6 @@ def get_settings():
         "assistant_name": "Sakura",
         "user_address": "sir",
         "conversation_mode": "friend",
-        "delivery_spice": "mild",
         "avatar_emotion": "auto",
         "news_area": "",
         "evidence_confidence_threshold": 0.9,
@@ -112,6 +107,7 @@ def get_settings():
         "phone_link_enabled":False,
         "phone_system_access_enabled":False,
         "phone_clipboard_enabled":False,
+        "chat_retention_days": 30,  # Auto-delete chat history after N days (0=keep forever)
         "vtuber_name": "Sakura",
         "avatar_presentation": "auto",
         "user_title": "Master",
@@ -121,6 +117,7 @@ def get_settings():
         "computer_access_level": "restricted",
         "pc_action_review_required": False,
         "selected_voice": "kokoro_af_heart",
+        "avatar_voice_mode": "automatic",
         "tts_pitch": "+0Hz",
         "tts_rate": "+0%",
         "selected_model": "pmx/evelyn/model.pmx",
@@ -150,6 +147,8 @@ def get_settings():
     if EDITION == 'vtuber':default['vtuber_tracking_only']=True
     default['product_edition']=EDITION
     default['selected_voice']=canonical_voice_id(default.get('selected_voice',DEFAULT_VOICE_ID))
+    if default['avatar_voice_mode'] not in ('automatic', 'preset'):
+        default['avatar_voice_mode'] = 'automatic'
     return default
 
 def save_settings(data: dict):
@@ -157,6 +156,8 @@ def save_settings(data: dict):
     cur = get_settings()
     data = {key: value for key, value in data.items() if key not in ("gemini_api_key", "gemini_key_set", "clear_gemini_key", "api_key", "cloud_api_key", "cloud_key_set", "clear_cloud_key")}
     for secret in ('gemini_api_key','api_key','cloud_api_key'):cur.pop(secret,None)
+    if 'selected_voice' in data:
+        data.setdefault('avatar_voice_mode', 'preset')
     cur.update(data)
     if cur.get('llm_provider') not in ('ollama','auto'):cur['last_cloud_provider']=cur['llm_provider']
     cur['selected_voice']=canonical_voice_id(cur.get('selected_voice',DEFAULT_VOICE_ID))
@@ -177,6 +178,7 @@ def save_settings(data: dict):
 
 def public_settings(settings):
     result = {key: value for key, value in settings.items() if key not in ('gemini_api_key','api_key','cloud_api_key')}
+    result["chat_retention_days"] = settings.get("chat_retention_days", 30)
     try:
         result["gemini_key_set"] = bool(get_gemini_key())
     except OSError:
@@ -207,6 +209,58 @@ stt_task = None
 stt_loader = None
 
 
+async def prepare_game_local(cfg,active=None):
+    """Select a game model and check headroom before any local warmup/inference."""
+    from game_startup import snapshot,decision
+    if not llm or EDITION=='vtuber' or getattr(app.state,'tracking_only',False) or cfg.get('llm_provider')!='ollama':return {}
+    gate=getattr(app.state,'game_ai_lock',None)
+    if gate is None:gate=app.state.game_ai_lock=asyncio.Lock()
+    async with gate:
+        game=await run_in_threadpool(snapshot)
+        if active is not None:game={**game,'detected':active}
+        plan=decision(cfg,game)
+        app.state.startup_game={**game,'selection':plan}
+        app.state.game_model_active=plan['active']
+        # A pressure-triggered cloud session must not be overwritten by late
+        # renderer readiness or the first frontend game-detection tick.
+        if getattr(app.state,'game_cloud_fallback_active',False):return plan
+        llm.game_resource_hold=plan['reason'] or 'Checking the local AI game profile. Please wait.'
+        try:
+            await run_in_threadpool(llm.configure_local,plan['model'],cfg.get('ollama_models_folder',''),
+                cfg.get('gemini_fallback_enabled',False),cfg.get('ollama_context',4096),cfg.get('local_timeout',20),validate=plan['active'])
+            if plan['active'] and not plan['model'].lower().startswith('qwen3-vl:'):
+                from local_model_manager import model_details
+                info=await run_in_threadpool(model_details,plan['model'],cfg.get('ollama_models_folder',''))
+                if not info.get('vision'):raise ValueError('Select an installed vision-capable game model in AI settings.')
+                llm.vision_model=plan['model']
+        except (ValueError,OSError,RuntimeError) as error:
+            llm.game_resource_hold='Local AI has not loaded: '+str(error)[:350]
+            plan={**plan,'blocked':True,'reason':llm.game_resource_hold}
+        if plan['blocked']:
+            llm.game_resource_hold=plan['reason']
+            try:
+                fallback=await game_mode_cloud_fallback({'active':True})
+                if isinstance(fallback,dict) and fallback.get('active'):
+                    llm.game_resource_hold=''
+                    plan={**plan,'cloud':fallback.get('provider')}
+                elif isinstance(fallback,dict):plan['reason']+=' '+str(fallback.get('reason',''))
+            except Exception:plan['reason']+=' Cloud fallback is unavailable.'
+            if not plan.get('cloud'):llm.game_resource_hold=plan['reason']
+        else:llm.game_resource_hold=''
+        app.state.startup_game['selection']=plan
+        return plan
+
+
+async def warmup_game_local(*, reuse_startup_setup=False):
+    setup=getattr(app.state,'local_setup',None)
+    if setup is not None:await asyncio.shield(setup)
+    if not llm or getattr(app.state,'tracking_only',False) or llm.provider!='ollama':return
+    if setup is None or not reuse_startup_setup:
+        await prepare_game_local(get_settings())
+    if llm.provider=='ollama' and not getattr(llm,'game_resource_hold',''):
+        await asyncio.to_thread(llm.warmup)
+
+
 async def sync_selected_rvc_service():
     from rvc_manager import ensure_rvc_service, stop_rvc_service
     if tts and tts.rvc_model and not getattr(app.state, 'tracking_only', False):
@@ -234,12 +288,62 @@ def switch_voice(preset_id):
         llm.reply_language = language
     if tts:
         tts.set_voice_preset(selected, updated.get('tts_pitch'), updated.get('tts_rate'))
+        tts.avatar_voice_mode = updated['avatar_voice_mode']
         # A Kokoro or Windows voice needs no RVC worker; leaving it running would hold the GPU.
         from rvc_manager import stop_rvc_service
         stop_rvc_service()
     return {'ok': True,
             'reply': f"Okay, I'll use {name}." + (f' I will answer in {language} now.' if language != 'English' else ''),
             'data': {'preset': selected, 'language': language}}
+
+
+def selectable_models(settings=None):
+    """Every model this PC can answer with: installed Ollama tags plus Sakura-imported files.
+
+    Built from what is really on disk, because a name worth saying out loud is a name that loads.
+    """
+    from model_selection import label_of
+    cfg = settings or get_settings()
+    models = [{'name': name, 'label': label_of(name), 'engine': 'ollama'}
+              for name in _agent_local_model_names(cfg)]
+    try:
+        from agent_local_ai import local_ai
+        models.extend({'name': item['name'], 'label': item['label'], 'engine': item['engine']}
+                      for item in local_ai.companion_models())
+    except (OSError, ValueError):
+        pass
+    return models
+
+
+def switch_model(label=''):
+    """Point the next replies at another installed model, naming it before that model loads."""
+    from model_selection import resolve
+    if not llm:
+        return {'ok': False, 'reply': 'My AI is still starting up. Try that again in a moment.', 'data': {}}
+    cfg = get_settings()
+    choice = resolve(label, selectable_models(cfg))
+    if 'model' not in choice:
+        named = ' or '.join(str(model['label']) for model in choice['options'][:4])
+        lead = 'None of my installed models is the one I use by default.' if choice.get('default') \
+            else 'More than one installed model sounds like that.' if 'ambiguous' in choice \
+            else 'No installed AI model matches that name.'
+        return {'ok': False, 'reply': lead + (' I have ' + named + '.' if named else ' None is installed yet.'),
+                'data': {}}
+    model = choice['model']
+    if cfg.get('llm_provider') == 'ollama' and cfg.get('ollama_model') == model['name']:
+        return {'ok': True, 'reply': f'I am already answering with {model["label"]}.', 'data': {'model': model['name']}}
+    # Saying it before configuring is what matters here: the load itself waits for the next reply,
+    # and a cold Colibri file can take minutes that the sentence must not be spoken into.
+    llm.announce_switch(f'Switching to {model["label"]}.')
+    try:
+        llm.configure_local(model['name'], cfg.get('ollama_models_folder', ''),
+                            cfg.get('gemini_fallback_enabled', False), cfg.get('ollama_context', 4096),
+                            cfg.get('local_timeout', 20), validate=True)
+    except (ValueError, OSError) as error:
+        llm.announce_switch('')
+        return {'ok': False, 'reply': f'I could not switch to {model["label"]}. {error}', 'data': {}}
+    save_settings({'llm_provider': 'ollama', 'ollama_model': model['name']})
+    return {'ok': True, 'reply': f'Okay, switching to {model["label"]}.', 'data': {'model': model['name']}}
 
 
 def forget_about(topic):
@@ -292,22 +396,16 @@ async def lifespan(_app: FastAPI):
                 set_cloud_key(provider,startup_key)
         cfg = save_settings(changes)
     _app.state.startup_mode = startup_mode
-    try:
-        gemini_key = get_gemini_key() if EDITION!='vtuber' else ''
-    except OSError:
-        gemini_key = ''
     if llm:configure_saved_ai(llm,cfg)
     _app.state.tracking_only = False if startup_mode == 'agent' else bool(cfg.get('vtuber_tracking_only', False))
     _app.state.ai_unloaded = _app.state.tracking_only
     _app.state.local_setup = None
+    _app.state.game_ai_lock=asyncio.Lock()
+    _app.state.game_model_active=False
+    _app.state.game_cloud_fallback_active=False
+    _app.state.startup_game={}
     async def configure_startup_local():
-        try:
-            await run_in_threadpool(llm.configure_local, cfg['ollama_model'], cfg['ollama_models_folder'] if cfg['llm_provider'] == 'ollama' else '',
-                cfg['gemini_fallback_enabled'], cfg['ollama_context'], cfg['local_timeout'])
-        except ValueError as exc:
-            print(f'  Local model folder unavailable: {exc}')
-            await run_in_threadpool(llm.configure_local, cfg['ollama_model'], '',
-                cfg['gemini_fallback_enabled'], cfg['ollama_context'], cfg['local_timeout'])
+        await prepare_game_local(cfg)
     if not _app.state.tracking_only and cfg['llm_provider'] == 'ollama':
         if os.environ.get('SAKURA_DESKTOP') == '1':
             _app.state.local_setup = asyncio.create_task(configure_startup_local())
@@ -320,7 +418,6 @@ async def lifespan(_app: FastAPI):
         llm.avatar_presentation=cfg.get('avatar_presentation','auto')
         llm.user_address=cfg.get('user_address','sir')
         llm.conversation_mode=cfg.get('conversation_mode','friend')
-        llm.delivery_spice=cfg.get('delivery_spice','mild')
         if cfg.get('long_term_memory'):
             await run_in_threadpool(llm.configure_long_term_memory, True)
         # Always applied, on or off: the switch decides whether the state reaches the prompt, and the
@@ -332,14 +429,19 @@ async def lifespan(_app: FastAPI):
         await run_in_threadpool(llm.configure_task_history)
     _app.state.renderer_ready=False
     # Desktop GPU uploads must finish before local inference reserves VRAM.
-    _app.state.llm_warmup = None if _app.state.tracking_only or os.environ.get('SAKURA_DESKTOP')=='1' else asyncio.create_task(asyncio.to_thread(llm.warmup))
+    _app.state.llm_warmup = None if _app.state.tracking_only or os.environ.get('SAKURA_DESKTOP')=='1' else asyncio.create_task(warmup_game_local())
     tts = TextToSpeech()
+    def companion_voice_allowed():
+        from personal_features import features
+        return EDITION != 'vtuber' and not getattr(app.state, 'tracking_only', False) and not features().guest()
+    tts.companion_studio_allowed = companion_voice_allowed
 
     # Apply saved voice settings
     v_id = cfg.get("selected_voice", "kokoro_af_heart")
     from config import voice_language
     if llm:llm.reply_language = voice_language(v_id)
     tts.set_voice_preset(v_id, cfg.get("tts_pitch"), cfg.get("tts_rate"))
+    tts.avatar_voice_mode = cfg["avatar_voice_mode"]
     if v_id.startswith("rvc_") and cfg.get("rvc_model"):
         pth_path = str(BASE_DIR / cfg["rvc_model"])
         idx_path = str(BASE_DIR / cfg["rvc_index"]) if cfg.get("rvc_index") else None
@@ -386,6 +488,9 @@ async def lifespan(_app: FastAPI):
         except Exception as error:print(f'  Agent auto-resume: {error}',flush=True)
     _app.state.agent_auto_resume = (None if _app.state.tracking_only else
                                     asyncio.create_task(resume_interrupted_agent_tasks()))
+    # Google revokes an unused refresh token after six months, so keep the saved grants warm.
+    from oauth_keepalive import start as start_oauth_keepalive
+    start_oauth_keepalive()
 
     print("\n✅ All systems go!")
     if cfg.get('phone_link_enabled'):
@@ -394,12 +499,20 @@ async def lifespan(_app: FastAPI):
     print(f"🌐 Open  {gui_server.url()}  in your browser\n")
 
     # Auto-open browser
+    if EDITION != 'vtuber' and not _app.state.tracking_only:
+        from companion_iot import home
+        await run_in_threadpool(home().start)
     if os.environ.get('SAKURA_DESKTOP') != '1':
         webbrowser.open(gui_server.url())
 
     try:
         yield
     finally:
+        from oauth_keepalive import stop as stop_oauth_keepalive
+        stop_oauth_keepalive()
+        if EDITION != 'vtuber':
+            from companion_iot import home
+            await run_in_threadpool(home().stop)
         setup=getattr(_app.state,'local_setup',None)
         if setup is not None and not setup.done():await asyncio.shield(setup)
         agent_resume=getattr(_app.state,'agent_auto_resume',None)
@@ -414,6 +527,12 @@ async def lifespan(_app: FastAPI):
         phone_link.stop()
         from spout_output import output as spout_sender
         await run_in_threadpool(spout_sender.stop)
+        from ndi_output import output as ndi_sender
+        await run_in_threadpool(ndi_sender.stop)
+        from cubism_editor import cubism_editor
+        await run_in_threadpool(cubism_editor.disconnect)
+        from vmc_sender import sender as vmc_sender
+        await run_in_threadpool(vmc_sender.stop)
         from virtual_camera import output as virtual_camera_sender
         await run_in_threadpool(virtual_camera_sender.stop)
         from rvc_manager import stop_rvc_service
@@ -455,18 +574,96 @@ async def dismiss_reminder(payload:dict):
     from assistant_reminders import reminders
     return {'ok':await run_in_threadpool(reminders.dismiss,str(payload.get('id','')),payload.get('snooze') is True)}
 
+@app.get('/api/companion/status')
+async def companion_status():
+    if EDITION=='vtuber' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Companion status is available in Companion mode.'},409)
+    def read():
+        from pathlib import Path
+        from token_budget_check import status as budget_status
+        from agent_learning import AgentLearning
+        from conversation_modes import persona_active, PROFILE_DIR
+        base=Path(__file__).resolve().parent/'desktop-profile'
+        budget=budget_status()
+        procedures=len(AgentLearning(base/'agent-learning.json').status()['procedures'])
+        profile_files=[name for name in ('soul.md','persona.md','taste.md') if (PROFILE_DIR/name).is_file()]
+        return {'budget':budget,'procedures':procedures,
+                'persona':{'active':persona_active(),'files':profile_files,
+                            'label':'custom profile' if profile_files else 'default'},
+                'skills_export_dir':str(base/'agent-skills-export')}
+    return await run_in_threadpool(read)
+
+@app.post('/api/companion/budget')
+async def companion_budget(payload:dict):
+    if EDITION=='vtuber' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Token budgets are available in Companion mode.'},409)
+    if set(payload)-{'daily_limit','reset'}:
+        return JSONResponse({'error':'Invalid token budget request.'},400)
+    def update():
+        from token_budget_check import reset_budget, set_limit, status as budget_status
+        if 'daily_limit' in payload:
+            set_limit(payload.get('daily_limit'))
+        if payload.get('reset') is True:
+            reset_budget()
+        return {'budget':budget_status()}
+    try:
+        return await run_in_threadpool(update)
+    except ValueError as error:
+        return JSONResponse({'error':str(error)},400)
+
+@app.get('/api/companion/booking-workflow')
+async def companion_booking_status(channel:str='desktop'):
+    if EDITION=='vtuber' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Travel and shopping handoffs are available in Companion mode.'},409)
+    from booking_workflow import status as booking_status
+    return await run_in_threadpool(booking_status,channel[:40])
+
+@app.post('/api/companion/booking-workflow')
+async def companion_booking_action(payload:dict):
+    if EDITION=='vtuber' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Travel and shopping handoffs are available in Companion mode.'},409)
+    if set(payload)-{'action','channel','text'}:
+        return JSONResponse({'error':'Invalid travel/shopping request.'},400)
+    action=str(payload.get('action') or '').strip().lower()
+    channel=str(payload.get('channel') or 'desktop')[:40]
+    if action not in ('start','cancel'):
+        return JSONResponse({'error':'Choose start or cancel.'},400)
+    from booking_workflow import handle as booking_handle, cancel as booking_cancel
+    if action=='cancel':
+        return await run_in_threadpool(booking_cancel,channel)
+    if get_settings().get('conversation_mode')!='teacher':
+        return JSONResponse({'error':'Switch to Teacher mode before starting a travel or shopping request.'},409)
+    text=payload.get('text')
+    if not isinstance(text,str) or not 3<=len(text.strip())<=1000:
+        return JSONResponse({'error':'Describe what you want to book or buy in one line.'},400)
+    result=await run_in_threadpool(booking_handle,text,channel,allow_new=True)
+    if not result:
+        return JSONResponse({'error':'That did not look like a travel or shopping request. Say, for example, "book a train from Mumbai to Delhi tomorrow" or "order milk from Zepto".'},400)
+    if result.get('needs_teacher'):
+        return JSONResponse({'error':'Switch to Teacher mode before starting a travel or shopping request.'},409)
+    return result
+
 @app.middleware('http')
 async def tracking_only_guard(request, call_next):
-    # Protect models, generated audio and static pages as well as JSON APIs.
-    # DNS rebinding preserves the attacker's Host header on same-origin GETs.
+    # Only the exact signed webhook may enter through a public reverse proxy.
+    if request.url.path == '/api/messaging/whatsapp/webhook' and request.method in ('GET', 'POST'):
+        if EDITION == 'vtuber' or getattr(app.state, 'tracking_only', False):
+            return JSONResponse({'error': 'Messaging webhook unavailable.'}, 403)
+        return await call_next(request)
     if not _served_locally(request):
-        return JSONResponse({'error':'Only this computer can use Sakura.'},403)
-    # A visited website must not hold a conversation with the local AI and read the
-    # reply (CORS used to hand it every response) or start screen capture.
-    if request.url.path=='/api/messaging/whatsapp/webhook' and request.method in ('GET','POST'):
-        if not _served_locally(request) or EDITION=='vtuber' or getattr(app.state,'tracking_only',False):
-            return JSONResponse({'error':'Messaging webhook unavailable.'},403)
-        return await call_next(request)  # This exact route verifies the provider signature or setup challenge.
+        return JSONResponse({'error': 'Only this computer can use Sakura.'}, 403)
+    # These emailed GET links validate a single-use token in their own handler.
+    email_link = request.method == 'GET' and request.url.path in (
+        '/api/model-library/confirm', '/api/model-library/reset')
+    from local_api_security import desktop_access_allowed
+    sdk_request = request.method == 'POST' and request.url.path == '/api/sdk/chat'
+    reset_form = request.method == 'POST' and request.url.path == '/api/model-library/reset'
+    if not email_link and not sdk_request and not reset_form and not desktop_access_allowed(request):
+        return JSONResponse({'error': 'Open Sakura from the desktop app. Browser access is disabled.'}, 403,
+                            headers={'Cache-Control': 'no-store'})
+    if (request.url.path.startswith('/api/') and not email_link
+            and request.headers.get('sec-fetch-site', '').lower() == 'cross-site'):
+        return JSONResponse({'error': 'Cross-site API requests are blocked.'}, 403)
     if request.url.path.startswith('/api/') and request.method not in ('GET','HEAD','OPTIONS') and not _started_locally(request):
         return JSONResponse({'error': 'Only this computer can use this feature.'}, 403)
     if request.url.path.startswith('/api/') and (not _served_locally(request) or (request.headers.get('origin') and not _started_locally(request))):
@@ -493,6 +690,9 @@ async def tracking_only_guard(request, call_next):
         return JSONResponse({'error': 'AI and speech are paused in VTuber mode. Stop tracking to use AI VTuber.'}, 409)
     return await call_next(request)
 
+from local_api_security import security_response_headers
+app.middleware('http')(security_response_headers)
+
 @app.get('/api/screen-audio/sources')
 async def screen_audio_sources():
     from screen_audio import sources
@@ -510,6 +710,8 @@ async def screen_audio_control(payload: dict):
         return JSONResponse({'error': 'enabled and paused must be true or false'}, 400)
     if not payload['enabled']:
         return await run_in_threadpool(lambda: listener.configure(False, [], False, None))
+    if stt is None and stt_task is not None and stt_task.done():
+        stt_task = None
     if stt is None and stt_task is None and stt_loader is not None:
         stt_task = asyncio.create_task(asyncio.to_thread(stt_loader))
     if stt is None and stt_task is not None and not stt_task.done():
@@ -762,6 +964,46 @@ async def vbridger_tracking_status():
         return JSONResponse({'connected':False,'blendshapes':{},'error':f'Could not listen on 127.0.0.1:39539 ({error}). Close any other VMC receiver or change its port.'},409)
     return receiver.snapshot()
 
+@app.get('/api/vmc/status')
+async def vmc_status():
+    from vmc_sender import sender
+    return sender.status()
+
+
+@app.post('/api/vmc/configure')
+async def vmc_configure(payload: dict):
+    from vmc_sender import sender
+    if payload.get('enabled') is False:
+        return await run_in_threadpool(sender.stop)
+    return await run_in_threadpool(sender.configure, payload.get('host', '127.0.0.1'), payload.get('port', 39539), True)
+
+
+@app.websocket('/ws/vmc')
+async def vmc_socket(socket: WebSocket):
+    """Receive tracking samples from the page and forward them as VMC OSC over UDP."""
+    from urllib.parse import urlsplit
+    from local_api_security import desktop_access_allowed
+    origin = socket.headers.get('origin', '')
+    try:
+        parsed = urlsplit(origin)
+        local = parsed.hostname in ('127.0.0.1', 'localhost', '::1')
+        same = parsed.netloc.lower() == socket.headers.get('host', '').lower()
+    except ValueError:
+        local = same = False
+    if not local or not same or parsed.scheme not in ('http', 'https') or not desktop_access_allowed(socket):
+        await socket.close(code=1008)
+        return
+    await socket.accept()
+    from vmc_sender import sender
+    try:
+        while True:
+            sample = await socket.receive_json()
+            if isinstance(sample, dict):
+                sender.send(sample)
+    except (WebSocketDisconnect, ValueError, OSError, RuntimeError):
+        pass
+
+
 @app.post('/api/spout/configure')
 async def configure_spout(payload: dict):
     from spout_output import output
@@ -770,6 +1012,42 @@ async def configure_spout(payload: dict):
     try:
         return await run_in_threadpool(output.configure,payload['enabled'],payload.get('name','Sakura'))
     except ValueError as error:return JSONResponse({'error':str(error)},400)
+
+
+@app.get('/api/ndi/status')
+async def ndi_status():
+    from ndi_output import output
+    return output.status()
+
+
+@app.post('/api/ndi/configure')
+async def configure_ndi(payload: dict):
+    from ndi_output import output
+    if type(payload.get('enabled')) is not bool:
+        return JSONResponse({'error': 'enabled must be true or false'}, 400)
+    try:
+        return await run_in_threadpool(output.configure, payload['enabled'],
+                                       payload.get('name', 'Sakura'), payload.get('fps', 30))
+    except ValueError as error:
+        return JSONResponse({'error': str(error)}, 400)
+
+
+@app.post('/api/ndi/frame')
+async def ndi_frame(request: Request, width: int, height: int):
+    from ndi_output import output
+    if not 2 <= width <= 2560 or width % 2 or not 1 <= height <= 2560:
+        return JSONResponse({'error': 'Invalid NDI frame dimensions'}, 400)
+    expected = width * height * 4
+    pixels = bytearray()
+    async for chunk in request.stream():
+        if len(pixels) + len(chunk) > expected:
+            return JSONResponse({'error': 'Frame exceeds expected size'}, 400)
+        pixels.extend(chunk)
+    try:
+        output.submit(request.headers.get('x-ndi-session', ''), bytes(pixels), width, height)
+        return {'ok': True, 'frames': output.sent}
+    except ValueError as error:
+        return JSONResponse({'error': str(error)}, 409)
 
 @app.post('/api/spout/frame')
 async def spout_frame(request: Request, width: int, height: int):
@@ -783,6 +1061,39 @@ async def spout_frame(request: Request, width: int, height: int):
         output.submit(request.headers.get('x-spout-session',''),bytes(pixels),width,height)
         return {'ok':True,'frames':output.sent}
     except ValueError as error:return JSONResponse({'error':str(error)},409)
+
+@app.post('/api/media/save')
+async def save_media_file(request: Request):
+    """Store a canvas screenshot or WebM recording; names come from the server clock."""
+    from datetime import datetime
+    kind={'video/webm':('recordings','.webm',2*1024**3),'image/png':('screenshots','.png',64*1024**2)}.get(
+        request.headers.get('content-type','').split(';')[0].strip())
+    if kind is None:return JSONResponse({'error':'Send a WebM recording or a PNG screenshot.'},400)
+    name,suffix,limit=kind
+    folder=BASE_DIR/name
+    try:folder.mkdir(exist_ok=True)
+    except OSError as exc:return JSONResponse({'error':f'Saving failed: {exc}'},500)
+    stamp=datetime.now().strftime('%Y-%m-%d %H.%M.%S')
+    path=folder/f'sakura-{stamp}{suffix}'
+    counter=1
+    while path.exists():path=folder/f'sakura-{stamp}-{counter}{suffix}';counter+=1
+    size=0
+    too_big=False
+    try:
+        with path.open('wb') as handle:
+            async for chunk in request.stream():
+                size+=len(chunk)
+                if size>limit:
+                    too_big=True
+                    break
+                handle.write(chunk)
+    except OSError as exc:
+        path.unlink(missing_ok=True)
+        return JSONResponse({'error':f'Saving failed: {exc}'},500)
+    if too_big or not size:
+        path.unlink(missing_ok=True)
+        return JSONResponse({'error':'The file is larger than the save limit.' if too_big else 'The media file is empty.'},413 if too_big else 400)
+    return {'saved':str(path),'folder':name,'bytes':size}
 
 @app.post('/api/tracking/mode')
 async def set_tracking_mode(payload: dict):
@@ -846,7 +1157,7 @@ async def set_tracking_mode(payload: dict):
                                 response.raise_for_status()
                 try:
                     await run_in_threadpool(unload)
-                except Exception as exc:
+                except Exception:
                     # Remain paused and report failure rather than pretending
                     # tracking is AI-free while Qwen may still be resident.
                     return JSONResponse({'error': 'AI was paused, but the local model could not be unloaded. Check the local runtime and retry.',
@@ -864,7 +1175,7 @@ async def set_tracking_mode(payload: dict):
             except (ValueError, OSError) as exc:
                 llm.tracking_only = True
                 return JSONResponse({'error': str(exc), 'tracking_only': True}, 503)
-            app.state.llm_warmup = asyncio.create_task(asyncio.to_thread(llm.warmup))
+            app.state.llm_warmup = asyncio.create_task(warmup_game_local())
         app.state.tracking_only = False
         app.state.ai_unloaded = False
         await sync_selected_rvc_service()
@@ -955,6 +1266,7 @@ async def game_mode_cloud_fallback(payload: dict):
                 # Switching replies alone would leave Ollama resident in VRAM.
                 # Unload its active models first so the fallback frees GPU memory.
                 await run_in_threadpool(_unload_game_local_models)
+                llm.announce_switch('Switching to gemini in the cloud, because the game needs the graphics memory.')
                 await run_in_threadpool(llm.configure_provider, 'gemini', cfg.get('gemini_model', 'gemini-flash-latest'), key)
             else:
                 from cloud_api import PROVIDERS
@@ -966,6 +1278,7 @@ async def game_mode_cloud_fallback(payload: dict):
                 if not key:
                     return {'ok': True, 'active': False, 'reason': f'No saved {provider} key is available.'}
                 await run_in_threadpool(_unload_game_local_models)
+                llm.announce_switch(f'Switching to {provider} in the cloud, because the game needs the graphics memory.')
                 await run_in_threadpool(llm.configure_cloud, provider, cfg.get('cloud_model', ''), key, endpoint, cfg.get('cloud_vision', False))
             app.state.game_cloud_fallback_active = True
             app.state.game_cloud_fallback_provider = provider
@@ -976,11 +1289,21 @@ async def game_mode_cloud_fallback(payload: dict):
             # If the user changed providers in Settings while Game Mode was
             # active, preserve that newer choice instead of forcing local.
             if cfg.get('llm_provider') == 'ollama' and getattr(llm, 'provider', '') == fallback_provider:
-                await run_in_threadpool(llm.configure_local, (cfg.get('game_ollama_model') if getattr(app.state,'game_model_active',False) else '') or cfg.get('ollama_model', OLLAMA_MODEL),
+                if getattr(app.state,'game_model_active',False):
+                    from game_startup import snapshot,decision
+                    game=await run_in_threadpool(snapshot)
+                    headroom=decision(cfg,{**game,'detected':True})
+                    if headroom['blocked']:
+                        return {'ok':True,'active':True,'provider':fallback_provider,'reason':headroom['reason']}
+                model_name = (cfg.get('game_ollama_model') if getattr(app.state,'game_model_active',False) else '') or cfg.get('ollama_model', OLLAMA_MODEL)
+                from model_selection import label_of
+                llm.announce_switch(f'Switching back to {label_of(model_name)} on this PC.')
+                await run_in_threadpool(llm.configure_local, model_name,
                     cfg.get('ollama_models_folder', ''), cfg.get('gemini_fallback_enabled', False),
                     cfg.get('ollama_context', 4096), cfg.get('local_timeout', 20))
             app.state.game_cloud_fallback_active = False
             app.state.game_cloud_fallback_provider = ''
+            llm.game_resource_hold=''
             return {'ok': True, 'active': False, 'provider': getattr(llm, 'provider', cfg.get('llm_provider'))}
         return {'ok': True, 'active': False, 'provider': getattr(llm, 'provider', cfg.get('llm_provider'))}
     except (ValueError, OSError, RuntimeError) as error:
@@ -991,6 +1314,14 @@ def _unload_game_local_models():
     if not llm or not getattr(llm, 'base_url', ''):
         return
     import requests
+    # A sakura-native model is its own llama-server process, so the Ollama calls below cannot
+    # dismiss it. Release it first, before this function's early returns, and never let a busy
+    # worker abort the handover — losing the switch is worse than losing one unload.
+    try:
+        from agent_local_ai import local_ai
+        local_ai.unload()
+    except Exception:
+        pass
     with llm._lock:
         try:
             probe = requests.get(llm.base_url + '/api/tags', timeout=(2, 5))
@@ -1009,6 +1340,8 @@ def _unload_game_local_models():
                     *getattr(item, 'args', ())) if isinstance(value, BaseException))
             raise RuntimeError('Could not contact the local model runtime to free VRAM.') from None
         for model_name in {getattr(llm, 'model', ''), getattr(llm, 'vision_model', '')} - {''}:
+            if model_name.startswith('sakura-native:'):
+                continue
             try:
                 response = requests.post(llm.base_url + '/api/generate',
                     json={'model': model_name, 'keep_alive': 0, 'stream': False}, timeout=(3, 120))
@@ -1071,7 +1404,9 @@ async def hotkey_deck_save(payload:dict):
     except ValueError as error:return JSONResponse({'error':str(error)},400)
 
 @app.get('/api/hotkey-deck/scenes')
-async def hotkey_deck_scenes():
+async def hotkey_deck_scenes(request: Request):
+    if not _started_locally(request):
+        return JSONResponse({'error': 'Open OBS controls from this app.'}, 403)
     from hotkey_deck import obs_request
     try:return await run_in_threadpool(obs_request,BASE_DIR,'GetSceneList')
     except ValueError as error:return JSONResponse({'error':str(error)},400)
@@ -1086,7 +1421,13 @@ async def mobile_link_info(request: Request):
 async def mobile_link_toggle(request: Request, payload:dict):
     from mobile_link import link
     if not _started_locally(request):return JSONResponse({'error':'Phone pairing can only be changed from this computer.'},403)
+    if payload.get('stop_desktop') is True:
+        link.desktop.revoke()
+        return link.info()
     if payload.get('forget'):return link.forget_device(str(payload['forget']))
+    if payload.get('forget_all'):
+        save_settings({'phone_link_enabled':False})
+        return link.forget_all()
     if payload.get('new'):return link.new_pairing_code()
     save_settings({'phone_link_enabled':bool(payload.get('enabled'))})
     if payload.get('enabled'):return link.start(gui_server.port)
@@ -1097,7 +1438,7 @@ async def mobile_model_transfer(request: Request, payload:dict):
     from mobile_link import link
     if not _started_locally(request):
         return JSONResponse({'error':'Models can only be sent to the phone from this computer.'},403)
-    try:return {'ok':True,'model':await run_in_threadpool(link.stage_model,payload.get('model',''))}
+    try:return {'ok':True,'model':await run_in_threadpool(link.stage_model,payload.get('model',''),str(payload.get('request_id','')) or None)}
     except (ValueError,OSError) as error:return JSONResponse({'error':str(error)},400)
 
 @app.post('/api/mobile/poll')
@@ -1124,6 +1465,14 @@ async def mobile_transfer_request_info(request: Request):
 
 
 # ── smart 3D model & texture route ─────────────────────────────
+def _model_asset_response(path):
+    return FileResponse(str(path), headers={
+        'Content-Security-Policy': "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'",
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+    })
+
+
 @app.get("/models/{file_path:path}")
 async def serve_model_file(file_path: str, fallback: str = "", strict_texture: bool = False) :
     """
@@ -1149,12 +1498,11 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
     if candidate.is_file():
-        return FileResponse(str(candidate))
+        return _model_asset_response(candidate)
 
     # 2. Check if textures.json exists in this model's subfolder
     parts = norm.split("/")
     if len(parts) >= 2:
-        root_parts = 2 if parts[0].lower() in {'pmx', 'vrm', 'live2d'} and len(parts) >= 3 else 1
         model_folder = candidate.parent
         # Find the nearest model package, never another character's textures.
         boundary = MODELS_DIR.resolve()
@@ -1176,7 +1524,7 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
                     if norm_k == sub_req or src_key == sub_req or norm_k.lower() == sub_req.lower():
                         mapped_target = (model_folder / target_rel.replace("\\", "/")).resolve()
                         if mapped_target.is_relative_to(model_folder.resolve()) and mapped_target.is_file():
-                            return FileResponse(str(mapped_target))
+                            return _model_asset_response(mapped_target)
             except Exception:
                 pass
 
@@ -1187,7 +1535,7 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
             for ext in [".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"]:
                 alt = parent / f"{stem}{ext}"
                 if alt.is_file():
-                    return FileResponse(str(alt))
+                    return _model_asset_response(alt)
 
         req_filename = Path(norm).name
 
@@ -1195,7 +1543,7 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
         if model_folder.is_dir() and req_filename:
             matches = [f for f in model_folder.rglob('*') if f.is_file() and f.name.lower() == req_filename.lower()]
             if len(matches) == 1:
-                return FileResponse(str(matches[0]))
+                return _model_asset_response(matches[0])
 
         # 6. Fallback: return 1x1 transparent PNG for missing image/texture files
         #    so MMDLoader doesn't abort the entire model load on a 404 texture
@@ -1281,6 +1629,8 @@ async def collab_import_model(request: Request):
         safe_infos=[];seen=set()
         for item in infos:
             name=item.filename.replace('\\', '/')
+            if Path(name).suffix.lower() in {'.html', '.htm', '.xhtml', '.js', '.mjs'}:
+                return JSONResponse({'error': 'Executable web files are not model assets.'}, 400)
             if name.startswith('/') or any(part in {'', '.', '..'} for part in name.split('/')):
                 return JSONResponse({'error': 'Unsafe path in transferred model package.'}, 400)
             if name in seen:
@@ -1317,7 +1667,7 @@ async def collab_model_file(token: str, file_path: str):
         return JSONResponse({'error': 'Forbidden'}, 403)
     if not target.is_file():
         return JSONResponse({'error': 'Shared model asset not found.'}, 404)
-    return FileResponse(str(target))
+    return _model_asset_response(target)
 
 
 @app.delete('/api/collab/import/{token}')
@@ -1356,11 +1706,18 @@ async def status():
         "model": (llm.gemini_model if llm.provider=='gemini' else llm.model if llm.provider=='ollama' else llm.cloud_model) if llm else OLLAMA_MODEL,
         "provider": llm.provider if llm else "ollama",
         "stt": stt is not None,
+        'game_startup':getattr(app.state,'startup_game',{}),
+        'local_ai_paused':getattr(llm,'game_resource_hold','') if llm and llm.provider=='ollama' else '',
+        'game_cloud_fallback_active':getattr(app.state,'game_cloud_fallback_active',False),
+        'switch_notice':llm.pending_switch_notice() if llm else '',
+        'switch_notice_id':getattr(llm,'switch_notice_id',0),
     }
 
 
 from cursor_stream import install_cursor_stream
 install_cursor_stream(app)
+from plugin_api import install_plugin_api
+install_plugin_api(app)
 
 
 @app.get('/api/cursor')
@@ -1381,10 +1738,8 @@ async def renderer_ready():
         app.state.rvc_startup=asyncio.create_task(start_saved_voice())
     if llm and not getattr(app.state,'tracking_only',False) and getattr(llm,'provider',None)=='ollama':
         async def settled_warmup():
-            setup=getattr(app.state,'local_setup',None)
-            if setup is not None:await asyncio.shield(setup)
             await asyncio.sleep(1)
-            if llm and not getattr(app.state,'tracking_only',False):await asyncio.to_thread(llm.warmup)
+            await warmup_game_local(reuse_startup_setup=True)
         if getattr(app.state,'llm_warmup',None) is None:
             app.state.llm_warmup=asyncio.create_task(settled_warmup())
     return {'ok':True}
@@ -1423,7 +1778,14 @@ async def save_model_bone_repairs(payload: dict):
     try:return await run_in_threadpool(write_repairs, MODELS_DIR, payload.get('model'), payload.get('repairs'))
     except (ValueError, TypeError, OSError) as exc:return JSONResponse({'error':str(exc)},400)
 
+_unity_linked_texture_model = None
+
+
 def _pmx_texture_package(model: str):
+    if isinstance(model, str) and model.startswith('@linked-pmx/') and _unity_linked_texture_model:
+        return _unity_linked_texture_model(model)
+    if not isinstance(model, str):
+        raise ValueError('Choose an existing PMX model inside the models folder.')
     package = (MODELS_DIR / model).resolve()
     if not package.is_relative_to(MODELS_DIR.resolve()) or package.suffix.lower() != '.pmx' or not package.is_file():
         raise ValueError('Choose an existing PMX model inside the models folder.')
@@ -1434,18 +1796,17 @@ def _pmx_texture_package(model: str):
 async def diagnose_pmx_textures(payload: dict):
     """Resolve only this package's references; never guess a different image."""
     import json
-    from PIL import Image
-    from pmx_texture_repair import PackageTextures
+    from pmx_texture_repair import PackageTextures, TEXTURE_EXTENSIONS, package_path
     try:
         package = _pmx_texture_package(payload.get('model', ''))
         recovery = PackageTextures(package)
         slots = payload.get('slots')
         if not isinstance(slots, list) or len(slots) > 2048:
             raise ValueError('Provide at most 2048 texture slots.')
-        results, decoded = [], {}
-        mapping_file = package.parent / 'textures.json'
-        mapping = json.loads(mapping_file.read_text(encoding='utf-8')).get('textures', {}) if mapping_file.is_file() else {}
-        image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tga', '.dds', '.webp', '.sph', '.spa'}
+        results = []
+        mapping_file = package_path(package.parent, 'textures.json')
+        mapping = json.loads(mapping_file.read_text(encoding='utf-8-sig')).get('textures', {}) if mapping_file.is_file() else {}
+        image_extensions = TEXTURE_EXTENSIONS
         for item in slots:
             if not isinstance(item, dict):
                 raise ValueError('Choose valid texture slots.')
@@ -1453,48 +1814,33 @@ async def diagnose_pmx_textures(payload: dict):
             if type(index) is not int or not 0 <= index < 4096 or slot not in {'diffuse', 'sphere', 'toon'} or not isinstance(reference, str) or len(reference) > 1024:
                 raise ValueError('Choose valid texture slots.')
             reference = reference.replace('\\', '/')
-            candidate = (package.parent / reference).resolve()
-            if not reference or not candidate.is_relative_to(package.parent) or candidate.suffix.lower() not in image_extensions:
-                raise ValueError('Texture references must stay inside this model package.')
-            response = await serve_model_file(candidate.relative_to(MODELS_DIR.resolve()).as_posix(), strict_texture=slot in {'sphere', 'toon'})
             result = {'material': index, 'slot': slot, 'reference': reference}
-            if not isinstance(response, FileResponse):
-                result.update(status='missing', message='Texture is missing or its filename is ambiguous. Select a replacement.')
-                recovered = await run_in_threadpool(recovery.recover, reference)
-                if recovered:
-                    result.update(recovered)
-            else:
-                resolved = Path(response.path).resolve()
-                if not resolved.is_relative_to(package.parent):
-                    raise ValueError('Resolved texture must stay inside this model package.')
-                explicit = any(name.replace('\\', '/').lower() == reference.lower() for name in mapping)
-                alternatives = [p for p in candidate.parent.glob('*') if p.is_file() and p.stem.lower() == candidate.stem.lower() and p.suffix.lower() in image_extensions] if candidate.parent.is_dir() else []
-                if not candidate.is_file() and not explicit and resolved.parent == candidate.parent and len(alternatives) > 1:
-                    result.update(status='missing', message='Several image extensions match this reference. Select the intended texture.')
-                    results.append(result)
-                    continue
-                if resolved not in decoded:
-                    def inspect_image():
-                        try:
-                            if resolved.stat().st_size > 64 * 1024 * 1024:
-                                return {'status': 'unchecked', 'message': 'Image exceeds the 64 MB diagnostic limit.'}
-                            with Image.open(resolved) as image:
-                                if image.width * image.height > 16777216:
-                                    return {'status': 'unchecked', 'message': 'Image exceeds the 4096 × 4096 diagnostic pixel limit.'}
-                                image.load()
-                                return {'status': 'ok', 'width': image.width, 'height': image.height}
-                        except (OSError, ValueError, Image.DecompressionBombError) as exc:
-                            return {'status': 'invalid', 'message': 'Image could not be decoded: ' + str(exc)}
-                    decoded[resolved] = await run_in_threadpool(inspect_image)
-                result.update(decoded[resolved])
-                target = resolved.relative_to(package.parent).as_posix()
-                result['resolved'] = target
-                if result['status'] == 'ok' and target != reference:
-                    result['status'] = 'repairable'
-                elif result['status'] == 'invalid':
+            try:
+                candidate = package_path(package.parent, reference)
+                if not reference or candidate.suffix.lower() not in image_extensions:
+                    raise ValueError('Choose a supported texture inside the model package.')
+                alias = next((value for key, value in mapping.items()
+                              if key.replace(chr(92), '/').casefold() == reference.casefold()), None)
+                if alias is not None:
+                    candidate = package_path(package.parent, alias)
+                elif slot == 'diffuse' and not candidate.is_file() and candidate.parent.is_dir():
+                    alternatives = [candidate.with_suffix(ext) for ext in ('.png', '.jpg', '.jpeg', '.bmp', '.tga', '.dds')]
+                    alternatives = [path for path in alternatives if path.is_file()]
+                    if len(alternatives) == 1:
+                        candidate = package_path(package.parent, alternatives[0].relative_to(package.parent))
+                if candidate.is_file():
+                    result.update(await run_in_threadpool(recovery.inspect, candidate))
+                    result['resolved'] = candidate.relative_to(package.parent).as_posix()
+                    if result['status'] == 'ok' and result['resolved'] != reference:
+                        result['status'] = 'repairable'
+                else:
+                    result.update(status='missing', message='Texture is missing. Select a replacement.')
+                if result['status'] in {'missing', 'invalid'}:
                     recovered = await run_in_threadpool(recovery.recover, reference)
                     if recovered:
                         result.update(recovered)
+            except (ValueError, TypeError, OSError) as exc:
+                result.update(status='invalid', message=str(exc))
             results.append(result)
         return {'slots': results}
     except (ValueError, TypeError, OSError) as exc:
@@ -1505,16 +1851,29 @@ async def diagnose_pmx_textures(payload: dict):
 async def pmx_texture_options(model: str):
     try:
         package = _pmx_texture_package(model)
-        extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tga', '.dds', '.webp', '.sph', '.spa'}
-        return {'textures': sorted(p.relative_to(package.parent).as_posix() for p in package.parent.rglob('*')
-                                  if p.is_file() and p.suffix.lower() in extensions)}
-    except ValueError as exc:
+        from pmx_texture_repair import TEXTURE_EXTENSIONS, package_path
+        textures = []
+        for count, path in enumerate(package.parent.rglob('*')):
+            if count >= 10000:
+                raise ValueError('Model folder exceeds the 10,000-entry texture search limit.')
+            if path.suffix.lower() not in TEXTURE_EXTENSIONS or not path.is_file():
+                continue
+            relative = path.relative_to(package.parent)
+            try:
+                package_path(package.parent, relative)
+            except ValueError:
+                continue
+            textures.append(relative.as_posix())
+        return {'textures': sorted(textures)}
+    except (ValueError, OSError) as exc:
         return JSONResponse({'error': str(exc)}, 400)
 
 
 @app.post('/api/models/texture-material')
 async def save_pmx_material_texture(payload: dict):
     import json
+    from pmx_texture_repair import inspect_image, package_path, TEXTURE_EXTENSIONS
+    from tempfile import NamedTemporaryFile
     try:
         package = _pmx_texture_package(payload.get('model', ''))
         index, slot, target = payload.get('material'), payload.get('slot'), payload.get('texture')
@@ -1523,12 +1882,15 @@ async def save_pmx_material_texture(payload: dict):
         if target is not None:
             if not isinstance(target, str):
                 raise ValueError('Choose a texture file.')
-            file = (package.parent / target).resolve()
-            if not file.is_relative_to(package.parent) or not file.is_file() or file.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.bmp', '.tga', '.dds', '.webp', '.sph', '.spa'}:
+            file = package_path(package.parent, target)
+            if not file.is_file() or file.suffix.lower() not in TEXTURE_EXTENSIONS:
                 raise ValueError('Texture must be an image inside this model folder.')
+            result = await run_in_threadpool(inspect_image, file)
+            if result['status'] != 'ok':
+                raise ValueError(result['message'])
             target = file.relative_to(package.parent).as_posix()
-        mapping_file = package.parent / 'textures.json'
-        data = json.loads(mapping_file.read_text(encoding='utf-8')) if mapping_file.exists() else {}
+        mapping_file = package_path(package.parent, 'textures.json')
+        data = json.loads(mapping_file.read_text(encoding='utf-8-sig')) if mapping_file.exists() else {}
         materials = data.setdefault('materials', {}).setdefault(package.name, {})
         material = materials.setdefault(str(index), {})
         if target is None:
@@ -1536,12 +1898,51 @@ async def save_pmx_material_texture(payload: dict):
         else:
             material[slot] = target
         # Preserve existing reference repairs and other models' overrides.
-        temporary = mapping_file.with_suffix('.json.tmp')
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-        temporary.replace(mapping_file)
+        with NamedTemporaryFile(dir=package.parent, suffix='.tmp', mode='w', encoding='utf-8', delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(data, stream, ensure_ascii=False, indent=2)
+                stream.close()
+                temporary.replace(mapping_file)
+            finally:
+                temporary.unlink(missing_ok=True)
         return {'saved': True}
     except (ValueError, TypeError, OSError) as exc:
         return JSONResponse({'error': str(exc)}, 400)
+
+
+@app.post('/api/backup/create')
+async def backup_create(request: Request, payload: dict):
+    if not _started_locally(request):
+        return JSONResponse({'error': 'Encrypted backups can only be created from this computer.'}, 403)
+    from encrypted_backup import create
+    raw = str(payload.get('path', '')).strip()
+    password = payload.get('password', '')
+    if not raw or not raw.lower().endswith('.sakurabak'):
+        return JSONResponse({'error': 'Choose a new backup filename ending in .sakurabak.'}, 400)
+    target = Path(raw).expanduser()
+    try:
+        if not target.is_absolute() or not target.parent.is_dir() or target.exists():
+            return JSONResponse({'error': 'Choose a new absolute backup path in an existing folder; existing files are not overwritten.'}, 400)
+        return await run_in_threadpool(create, Path(__file__).resolve().parent, target, password)
+    except (ValueError, OSError) as error:
+        return JSONResponse({'error': str(error)}, 400)
+
+
+@app.post('/api/backup/restore')
+async def backup_restore(request: Request, payload: dict):
+    if not _started_locally(request):
+        return JSONResponse({'error': 'Encrypted backups can only be restored from this computer.'}, 403)
+    from encrypted_backup import restore
+    raw = str(payload.get('backup', '')).strip()
+    parent = Path(str(payload.get('parent', '')).strip()).expanduser()
+    password = payload.get('password', '')
+    if not raw or not Path(raw).is_file() or not parent.is_dir():
+        return JSONResponse({'error': 'Choose an existing .sakurabak file and an existing restore folder.'}, 400)
+    try:
+        return await run_in_threadpool(restore, Path(raw), parent, password)
+    except (ValueError, OSError) as error:
+        return JSONResponse({'error': str(error)}, 400)
 
 
 @app.get("/api/models")
@@ -1585,25 +1986,6 @@ async def list_models():
                     "error": problem,
                 })
 
-                # Check if textures.json exists in the same folder and sync
-                dir_path = Path(root)
-                tex_json = dir_path / "textures.json"
-                if tex_json.is_file():
-                    try:
-                        import json, shutil
-                        meta = json.loads(tex_json.read_text(encoding="utf-8"))
-                        mapping = meta.get("textures", {})
-                        for src_key, target_rel in mapping.items():
-                            src_p = dir_path / target_rel.replace("/", os.sep)
-                            dst_p = dir_path / src_key.replace("/", os.sep)
-                            if src_p.resolve().is_relative_to(dir_path.resolve()) and dst_p.resolve().is_relative_to(dir_path.resolve()) and src_p.is_file() and not dst_p.exists():
-                                dst_p.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(src_p, dst_p)
-                                if dst_p.suffix.lower() == ".tga":
-                                    shutil.copy2(src_p, dst_p.with_suffix(".png"))
-                    except Exception:
-                        pass
-
     # Cap to max 10 models
     live2d_files = [
         {'path': path.relative_to(MODELS_DIR).as_posix(), 'name': path.parent.name,
@@ -1613,11 +1995,46 @@ async def list_models():
     return {"models": pmx_files, "live2d_models": live2d_files}
 
 
+@app.post("/api/models/live2d-motion")
+async def save_live2d_motion(payload: dict):
+    """Save a recorded Live2D motion next to its model as a .motion3.json file."""
+    import urllib.parse
+    import json
+    from atomic_state import atomic_text
+    model = str(payload.get("model") or "")
+    name = str(payload.get("name") or "").strip()
+    motion = payload.get("motion")
+    if not model or not name or not isinstance(motion, dict):
+        return JSONResponse({"error": "model, name and motion are required."}, status_code=400)
+    if not re.fullmatch(r"[A-Za-z0-9 _\-.()]{1,80}", name):
+        return JSONResponse({"error": "Use a simple motion name (letters, numbers, spaces, - _ . ( ))."}, status_code=400)
+    relative = urllib.parse.unquote(model).replace("\\", "/").strip("/")
+    if relative.startswith("models/"):
+        relative = relative[len("models/"):]
+    candidate = (MODELS_DIR / relative).resolve()
+    live2d_root = (MODELS_DIR / "live2d").resolve()
+    try:
+        candidate.relative_to(live2d_root)
+    except ValueError:
+        return JSONResponse({"error": "Model path is outside the Live2D library."}, status_code=403)
+    if not candidate.is_file() or not candidate.name.casefold().endswith(".model3.json"):
+        return JSONResponse({"error": "Choose a Live2D model3.json file."}, status_code=400)
+    target = candidate.parent / (name + ".motion3.json")
+    if not target.resolve().is_relative_to(candidate.parent):
+        return JSONResponse({"error": "Motion path is outside the model folder."}, status_code=403)
+    try:
+        atomic_text(target,json.dumps(motion, ensure_ascii=False, indent=1))
+    except OSError as exc:
+        return JSONResponse({"error": "Could not save the motion: " + str(exc)}, status_code=500)
+    return {"ok": True, "path": target.relative_to(MODELS_DIR).as_posix()}
+
+
 @app.get("/api/models/live2d-expressions")
 async def list_live2d_expressions(model: str):
-    """Read declared and VTube Studio sidecar expressions from a Live2D package."""
+    """Read declared and VTube Studio sidecar expressions, animations and settings from a Live2D package."""
     import urllib.parse
     from live2d_expressions import discover_live2d_expressions
+    from live2d_vts import discover_live2d_animations, library_scale_reference, port_vtube_settings
 
     relative = urllib.parse.unquote(model).replace("\\", "/").strip("/")
     candidate = (MODELS_DIR / relative).resolve()
@@ -1628,7 +2045,11 @@ async def list_live2d_expressions(model: str):
         return JSONResponse({"error": "Model path is outside the Live2D library."}, status_code=403)
     if not candidate.is_file() or not candidate.name.casefold().endswith(".model3.json"):
         return JSONResponse({"error": "Choose a Live2D model3.json file."}, status_code=400)
-    return {"expressions": discover_live2d_expressions(candidate)}
+    return {
+        "expressions": discover_live2d_expressions(candidate),
+        "animations": discover_live2d_animations(candidate),
+        "vts": port_vtube_settings(candidate, library_scale_reference(live2d_root)),
+    }
 
 
 @app.post('/api/models/import')
@@ -1665,6 +2086,7 @@ async def list_voices():
         "rvc_models": rvc_models,
         "current": {
             "selected_voice": cfg.get("selected_voice", "kokoro_af_heart"),
+            "avatar_voice_mode": cfg["avatar_voice_mode"],
             "tts_pitch": cfg.get("tts_pitch", "+0Hz"),
             "tts_rate": cfg.get("tts_rate", "+0%"),
             "rvc_model": cfg.get("rvc_model", ""),
@@ -1737,13 +2159,14 @@ async def upload_voice_model(
     rel_index = str(index_path.relative_to(BASE_DIR)).replace("\\", "/") if index_path else None
 
     # Auto-activate this voice model
-    save_settings({
+    updated = save_settings({
         "selected_voice": f"rvc_{name_clean}",
         "rvc_model": rel_pth,
         "rvc_index": rel_index or "",
     })
     if tts:
         tts.set_voice_preset(f'rvc_{name_clean}')
+        tts.avatar_voice_mode = updated['avatar_voice_mode']
         tts.set_rvc_model(str(pth_path), str(index_path) if index_path else None)
     if llm:
         llm.reply_language = 'English'
@@ -1774,6 +2197,7 @@ async def test_tts_voice(payload: dict):
     # Preview an isolated copy; never restore stale settings over a new choice.
     import copy
     preview = copy.copy(tts)
+    preview.avatar_voice_mode = "preset"
     try:
         preview.set_voice_preset(preset_id, pitch, rate)
         preview.set_rvc_model(str(BASE_DIR / rvc_model) if rvc_model else None,
@@ -1815,8 +2239,8 @@ async def update_app_settings(request: Request, payload: dict):
         payload['news_area'] = payload['news_area'].strip()
     if 'conversation_mode' in payload and payload['conversation_mode'] not in ('friend','teacher'):
         return JSONResponse({'error':'Choose Friend or Teacher conversation mode.'},400)
-    if 'delivery_spice' in payload and payload['delivery_spice'] not in ('mild','flirty','bold'):
-        return JSONResponse({'error':'Choose Mild, Flirty or Bold delivery.'},400)
+    if 'delivery_spice' in payload:
+        return JSONResponse({'error':'Delivery intensity was removed. Friend mode has one voice now.'},400)
     if 'avatar_emotion' in payload and payload['avatar_emotion'] not in ('auto','off','happy','concerned','amused','surprised','focused'):
         return JSONResponse({'error':'Choose a valid reply emotion.'},400)
     if 'computer_access_level' in payload and payload['computer_access_level'] not in ('restricted','full'):
@@ -1841,6 +2265,11 @@ async def update_app_settings(request: Request, payload: dict):
     for field in ('phone_system_access_enabled','phone_clipboard_enabled','wake_word_enabled', 'computer_control_enabled', 'preserve_configuration_on_reinstall', 'physics_enabled', 'pmx_texture_reference', 'long_term_memory', 'relationship_adaptation'):
         if field in payload and type(payload[field]) is not bool:
             return JSONResponse({'error': f'{field} must be on or off.'}, 400)
+    if 'chat_retention_days' in payload:
+        if type(payload['chat_retention_days']) is not int or payload['chat_retention_days'] < 0:
+            return JSONResponse({'error': 'chat_retention_days must be a non-negative integer.'}, 400)
+    if 'avatar_voice_mode' in payload and payload['avatar_voice_mode'] not in ('automatic', 'preset'):
+        return JSONResponse({'error': 'Choose automatic avatar matching or a selected voice.'}, 400)
     if 'selected_voice' in payload and (not isinstance(payload['selected_voice'],str) or not payload['selected_voice'] or len(payload['selected_voice'])>200):
         return JSONResponse({'error':'Choose a valid voice.'},400)
     if 'selected_voice' in payload:payload['selected_voice']=canonical_voice_id(payload['selected_voice'])
@@ -1889,11 +2318,13 @@ async def update_app_settings(request: Request, payload: dict):
         return JSONResponse({'error':'Choose a valid game model name.'},400)
     if 'game_cloud_auto_enabled' in payload and type(payload['game_cloud_auto_enabled']) is not bool:
         return JSONResponse({'error':'Choose whether automatic game cloud fallback is enabled.'},400)
+    if 'game_vram_auto_close_enabled' in payload and type(payload['game_vram_auto_close_enabled']) is not bool:
+        return JSONResponse({'error':'Choose whether the game VRAM auto-close safeguard is enabled.'},400)
     for field, minimum, maximum in (('ollama_context', 1024, 8192), ('local_timeout', 5, 120)):
         if field in payload and (type(payload[field]) is not int or not minimum <= payload[field] <= maximum):
             return JSONResponse({'error': f'{field} must be between {minimum} and {maximum}.'}, 400)
     if 'gemini_fallback_enabled' in payload and type(payload['gemini_fallback_enabled']) is not bool:
-        return JSONResponse({'error': 'Choose whether Gemini fallback is enabled.'}, 400)
+        return JSONResponse({'error': 'Choose whether cloud fallback is enabled.'}, 400)
     if 'web_search_enabled' in payload and type(payload['web_search_enabled']) is not bool:
         return JSONResponse({'error': 'Choose whether Sakura may look answers up online.'}, 400)
     brave_key = payload.pop('brave_key', None)
@@ -1904,12 +2335,27 @@ async def update_app_settings(request: Request, payload: dict):
         if 'ollama_models_folder' in payload:
             payload['ollama_models_folder'] = validate_folder(payload['ollama_models_folder'])
         combined = {**get_settings(), **payload}
-        if combined['gemini_fallback_enabled'] and (payload.get('clear_gemini_key') or not ((key and key.strip()) or get_gemini_key())):
-            return JSONResponse({'error': 'Save a Gemini API key to enable automatic fallback.'}, 400)
+        if combined['gemini_fallback_enabled']:
+            from credentials import saved_cloud_keys
+            saved = await run_in_threadpool(saved_cloud_keys, key or '')
+            if payload.get('clear_gemini_key'):
+                saved = [item for item in saved if item[0] != 'gemini']
+            incoming = bool(cloud_key and cloud_key.strip()) and provider in PROVIDERS and not payload.get('clear_cloud_key')
+            if not saved and not incoming:
+                return JSONResponse({'error': 'Save an API key for any cloud provider to enable automatic fallback.'}, 400)
         if llm and provider=='ollama' and any(field in payload for field in ('llm_provider', 'ollama_model', 'ollama_models_folder', 'ollama_context', 'gemini_fallback_enabled', 'local_timeout')):
-            await run_in_threadpool(llm.configure_local, combined['ollama_model'], combined['ollama_models_folder'] if combined['llm_provider'] == 'ollama' else '',
-                combined['gemini_fallback_enabled'], combined['ollama_context'], combined['local_timeout'],
-                validate=combined['llm_provider'] == 'ollama')
+            if combined['ollama_model'] != getattr(llm, 'model', ''):
+                # Naming it first is the point: this call can block while Ollama starts and the
+                # previous model releases the card, so the user would otherwise just see a freeze.
+                from model_selection import label_of
+                llm.announce_switch(f'Switching to {label_of(combined["ollama_model"])}.')
+            try:
+                await run_in_threadpool(llm.configure_local, combined['ollama_model'], combined['ollama_models_folder'] if combined['llm_provider'] == 'ollama' else '',
+                    combined['gemini_fallback_enabled'], combined['ollama_context'], combined['local_timeout'],
+                    validate=combined['llm_provider'] == 'ollama')
+            except (ValueError, OSError):
+                llm.announce_switch('')
+                raise
     except (ValueError, OSError) as exc:
         return JSONResponse({'error': str(exc)}, 400)
     try:
@@ -1946,8 +2392,6 @@ async def update_app_settings(request: Request, payload: dict):
         llm.user_address=payload['user_address']
     if llm and 'conversation_mode' in payload:
         llm.conversation_mode=payload['conversation_mode']
-    if llm and 'delivery_spice' in payload:
-        llm.delivery_spice=payload['delivery_spice']
     if llm and 'long_term_memory' in payload:
         # Switching it off releases the store but leaves the file alone: a mis-click must not
         # destroy months of facts. Clear memory is the action that erases them.
@@ -1964,6 +2408,7 @@ async def update_app_settings(request: Request, payload: dict):
         from config import voice_language
         llm.reply_language = voice_language(payload['selected_voice'])
     if tts:
+        tts.avatar_voice_mode = updated["avatar_voice_mode"]
         if "selected_voice" in payload:
             tts.set_voice_preset(
                 payload["selected_voice"],
@@ -1991,11 +2436,18 @@ async def update_app_settings(request: Request, payload: dict):
 
 @app.post('/api/ollama/models')
 async def local_models(payload: dict):
-    from ollama_runtime import list_models
+    from ollama_runtime import list_models, ensure_default_server
     from agent_local_ai import local_ai
+    folder=payload.get('folder', '')
+    # The bundled Ollama is started lazily by the AI service, but the startup
+    # chooser asks for installed models before any AI call. Start the default
+    # server here so a machine with downloaded models is not told to download
+    # them again just because the service has not booted yet.
+    if not folder:
+        await run_in_threadpool(ensure_default_server)
     native_models=local_ai.companion_models()
     try:
-        models = await run_in_threadpool(list_models, payload.get('folder', ''))
+        models = await run_in_threadpool(list_models, folder)
         return {'models': models,'native_models':native_models}
     except (ValueError, OSError) as exc:
         if native_models:return {'models':[],'native_models':native_models,'warning':str(exc)}
@@ -2064,8 +2516,9 @@ async def test_llm_connection():
         else:
             local_ready = await run_in_threadpool(llm.is_available)
             if llm.fallback_enabled:
-                await run_in_threadpool(llm.test_gemini_connection)
-                message = 'Local Ollama and Gemini fallback are ready.' if local_ready else 'Local Ollama is unavailable; Gemini fallback is ready.'
+                provider = await run_in_threadpool(llm.test_fallback_connection)
+                message = (f'Local Ollama and {provider} fallback are ready.' if local_ready
+                           else f'Local Ollama is unavailable; {provider} fallback is ready.')
             elif not local_ready:
                 return JSONResponse({'error': 'Ollama or the selected local model is unavailable.'}, 503)
             else:
@@ -2091,6 +2544,10 @@ def get_vision_status():
 
 
 def _vision_status():
+    if llm is None:
+        return {'ready': False, 'model': '', 'message': 'Start Companion AI to use vision.'}
+    if llm.native_camera_model():
+        return {'ready': True, 'model': llm.model, 'message': 'Your loaded local model supports vision.'}
     if llm and llm.provider not in ('ollama','gemini'):
         return {'ready':bool(llm.cloud_api_key) and llm.cloud_vision,'model':llm.cloud_model,
                 'message':'Cloud image support follows your selected model. Enable images only for vision-capable models in Settings > AI.'}
@@ -2114,6 +2571,109 @@ async def screen_status():
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(get_vision_status)
 
+
+def resolve_translation_engine():
+    from local_model_manager import translation_engine
+    return translation_engine(llm, _vision_status(), get_settings())
+
+
+TRANSLATION_SETUP = 'Manga translation needs a vision model. Open AI settings and select an installed Qwen3-VL model or a cloud model that supports images.'
+
+
+@app.post('/api/reader/windows')
+async def reader_windows(payload: dict):
+    """Every window the reader could point at, so the picker looks like a share screen."""
+    from starlette.concurrency import run_in_threadpool
+    import os as _os
+    import screen_reader
+    return await run_in_threadpool(screen_reader.list_windows, _os.getpid())
+
+
+@app.post('/api/reader/target')
+async def reader_target(payload: dict):
+    """Point the reader at one window. Nothing here is remembered or written down."""
+    from starlette.concurrency import run_in_threadpool
+    import screen_translation
+    return await run_in_threadpool(screen_translation.session.target, payload.get('handle'), payload.get('own'))
+
+
+@app.post('/api/reader/translate')
+async def reader_translate(payload: dict):
+    from starlette.concurrency import run_in_threadpool
+    import screen_translation
+    if llm is not None:
+        screen_translation.session.translate_lines = llm.translate_lines
+        screen_translation.session.read_comic = None
+    try:
+        return await run_in_threadpool(screen_translation.session.translate, payload.get('language', ''))
+    except Exception as exc:
+        print('reader translate failed:', repr(exc), flush=True)
+        reason = str(exc).strip()[:200] or exc.__class__.__name__
+        return JSONResponse({'error': f'Translation failed: {reason}'}, 502)
+
+
+@app.post('/api/reader/live/start')
+async def reader_live_start(payload: dict):
+    """Watch one window frame by frame and draw English over it. Nothing is written down."""
+    from starlette.concurrency import run_in_threadpool
+    import live_reader
+    if EDITION == 'vtuber' or getattr(app.state, 'tracking_only', False):
+        return JSONResponse({'error': 'Manga translation is available in Companion mode.'}, 409)
+    vision = await run_in_threadpool(resolve_translation_engine)
+    if vision is None:
+        return JSONResponse({'error': TRANSLATION_SETUP}, 503)
+    live_reader.live.translate_lines = vision.translate_lines
+    live_reader.live.read_comic = vision.translate_bubble
+    try:
+        return await run_in_threadpool(live_reader.live.start, payload.get('handle'), payload.get('language', ''))
+    except Exception as exc:
+        print('reader live start failed:', repr(exc), flush=True)
+        return JSONResponse({'error': f'Live translation could not start: {str(exc)[:160]}'}, 502)
+
+
+@app.post('/api/reader/live/frame')
+async def reader_live_frame(payload: dict):
+    """One frame from the phone: read it here and hand back English boxes. Nothing is stored."""
+    from starlette.concurrency import run_in_threadpool
+    import base64
+    import binascii
+    import live_reader
+    if llm is not None:
+        live_reader.live.translate_lines = llm.translate_lines
+    encoded = payload.get('image') or ''
+    if not isinstance(encoded, str) or len(encoded) > 5_600_000:
+        return JSONResponse({'error': 'That frame is too large.'}, 413)
+    try:
+        data = base64.b64decode(encoded, validate=False)
+    except (ValueError, binascii.Error):
+        return JSONResponse({'error': 'That frame was not readable.'}, 400)
+    if not data:
+        return JSONResponse({'error': 'That frame was empty.'}, 400)
+    try:
+        return await run_in_threadpool(live_reader.read_frame, data, payload.get('language', ''))
+    except Exception as exc:
+        print('reader frame failed:', repr(exc), flush=True)
+        return JSONResponse({'error': f'Frame translation failed: {str(exc)[:160]}'}, 502)
+
+
+@app.post('/api/reader/live/status')
+async def reader_live_status():
+    import live_reader
+    return live_reader.live.status()
+
+
+@app.post('/api/reader/live/stop')
+async def reader_live_stop():
+    from starlette.concurrency import run_in_threadpool
+    import live_reader
+    return await run_in_threadpool(live_reader.live.stop)
+
+
+@app.post('/api/reader/stop')
+async def reader_stop():
+    from starlette.concurrency import run_in_threadpool
+    import screen_translation
+    return await run_in_threadpool(screen_translation.session.stop)
 
 @app.post('/api/vtuber/connect')
 async def connect_vtuber(payload: dict):
@@ -2145,6 +2705,39 @@ async def disconnect_vtuber():
 async def vtuber_messages():
     from live_chat import chat
     return chat.poll()
+
+
+@app.post('/api/points/configure')
+async def configure_points(payload: dict):
+    from twitch_points import points
+    if type(payload.get('enabled')) is not bool:
+        return JSONResponse({'error': 'enabled must be true or false'}, 400)
+    try:
+        if payload['enabled']:
+            await run_in_threadpool(points.start)
+        else:
+            await run_in_threadpool(points.stop)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, 400)
+    return {'ok': True}
+
+
+@app.get('/api/points/status')
+async def points_status():
+    from twitch_points import points
+    return await run_in_threadpool(points.poll)
+
+
+from twitch_auth import router as twitch_auth_router
+app.include_router(twitch_auth_router)
+from cubism_editor import register_cubism_routes
+register_cubism_routes(app)
+
+
+@app.get('/api/plugins/custom-parameters')
+async def custom_plugin_parameters():
+    from vts_custom_parameters import public
+    return {'parameters': await run_in_threadpool(public)}
 
 
 def validate_screen_frames(frames, screen_image):
@@ -2311,10 +2904,10 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
         if selection:return {**selection,'audio':None,'response_kind':'avatar_selection'}
         from avatar_room import requested_action
         requested=requested_action(text)
-        if requested and isinstance(payload.get('avatar_room'),list) and requested in payload['avatar_room']:
+        if requested and requested!='explore' and isinstance(payload.get('avatar_room'),list) and requested in payload['avatar_room']:
             from personal_features import features as room_features
             if not room_features().guest():
-                reply={'bed':'I’ll head to bed. Say “wake up Sakura” or your wake phrase when you need me.','home':'Waking up and returning to my starting place.','desk':'I’ll walk to the virtual desk.','mirror':'I’ll walk to the virtual mirror.','nod':'Okay.','shake_head':'Okay.','stretch':'I’ll stretch.'}[requested]
+                reply={'bed':'I’ll head to bed. Say “wake up Sakura” or your wake phrase when you need me.','home':'Returning to my starting place.','desk':'I’ll walk to the virtual desk.','mirror':'I’ll walk to the virtual mirror.','sit':'I’ll walk to the marked chair and sit.','walk':'I’ll walk to the marked point.','roam':'I’ll walk around along the route you marked. Ask me to come back when you want me here.','nod':'Okay.','shake_head':'Okay.','stretch':'I’ll stretch.'}[requested]
                 return {'reply':reply,'audio':None,'response_kind':'avatar_room','avatar_motion':'room:'+requested}
     if payload.get('camera_reaction'):
         if not camera_image:
@@ -2376,7 +2969,7 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
     if not payload.get('screen_reaction'):app.state.last_avatar_action=None
     from assistant_commands import run_command
     command_reply = resolved_reply
-    if command_reply is None and not skip_retrieval and not payload.get('screen_reaction') and phone_command_allowed(cfg,payload):
+    if command_reply is None and not skip_retrieval and not payload.get('screen_reaction') and local_pc_command_allowed(cfg,payload):
         from command_approval import required,propose
         if required(text,cfg):
             try:
@@ -2387,17 +2980,17 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
                 return {'reply':str(error),'audio':None,'response_kind':'clarification'}
             return {'reply':'Review this PC action before it runs: '+text,'audio':None,'command_approval':identifier}
     workflow = None
-    if command_reply is None and not skip_retrieval and not payload.get('screen_reaction'):
+    if command_reply is None and not skip_retrieval and not payload.get('screen_reaction') and not payload.get('phone'):
         # An explicit multi-step sequence runs on a worker thread: acknowledge now,
         # report each step as it lands, instead of staying silent until the last one.
         from assistant_commands import background_sequence
-        pending = await run_in_threadpool(background_sequence, text, phone_command_allowed(cfg, payload), cfg.get('assistant_name', 'Sakura'), 'phone' if payload.get('phone') else ('ai-vtuber' if payload.get('ai_vtuber') else 'desktop'))
+        pending = await run_in_threadpool(background_sequence, text, local_pc_command_allowed(cfg, payload), cfg.get('assistant_name', 'Sakura'), 'phone' if payload.get('phone') else ('ai-vtuber' if payload.get('ai_vtuber') else 'desktop'))
         if pending and pending.get('id'):
             workflow = pending
             command_reply = pending['ack']
-    if command_reply is None and not skip_retrieval:
-        command_reply = await run_in_threadpool(run_command, text, phone_command_allowed(cfg, payload), cfg.get('assistant_name', 'Sakura'), 'phone' if payload.get('phone') else ('ai-vtuber' if payload.get('ai_vtuber') else 'desktop')) if not payload.get('screen_reaction') else None
-    if command_reply is None and not skip_retrieval and not payload.get('screen_reaction') and phone_command_allowed(cfg,payload):
+    if command_reply is None and not skip_retrieval and not payload.get('phone'):
+        command_reply = await run_in_threadpool(run_command, text, local_pc_command_allowed(cfg, payload), cfg.get('assistant_name', 'Sakura'), 'phone' if payload.get('phone') else ('ai-vtuber' if payload.get('ai_vtuber') else 'desktop')) if not payload.get('screen_reaction') else None
+    if command_reply is None and not skip_retrieval and not payload.get('screen_reaction') and local_pc_command_allowed(cfg,payload):
         # An explicit "agent: ..." goal becomes a reviewable Agent task, never an
         # immediate action. Ordinary conversation is unaffected.
         from agent_handoff import start as start_agent_task
@@ -2443,7 +3036,11 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
         if not image_bytes.startswith(b"\xff\xd8\xff"):
             return JSONResponse({"error": "Screen snapshot must be a JPEG image."}, 400)
         vision_status = await run_in_threadpool(get_vision_status)
-        if not vision_status["ready"]:
+        if not vision_status["ready"] and payload.get('screen_source')=='virtual_room':
+            # OCR cannot identify furniture. Keep grounded layout context and
+            # disclose unavailable vision rather than inventing room features.
+            screen_image=None;screen_frames=None
+        elif not vision_status["ready"]:
             import ocr
             if not ocr.engine_name():
                 return JSONResponse({"error": vision_status["message"]}, 503)
@@ -2462,8 +3059,10 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
             screen_image = None
             screen_frames = None
 
-    from screen_audio import listener as audio_listener
-    audio_context = audio_listener.context() if (screen_image or screen_text) and not command_reply else ""
+    audio_context = ""
+    if (screen_image or screen_text) and not command_reply and payload.get('screen_source')!='virtual_room':
+        from screen_audio import listener as audio_listener
+        audio_context = audio_listener.context()
 
     live_context = {}
     if attached:live_context['attachments']=attached
@@ -2524,9 +3123,18 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
         if llm:llm.agent_surface=(str(payload.get('surface') or '')=='agent')
         live_context['app_context']={
             'mode':'Agent' if str(payload.get('surface') or '')=='agent' else ('AI VTuber cohost within Companion' if payload.get('ai_vtuber') else 'Companion'),
+            'native_desktop': payload.get('surface') in ('companion', 'agent') and not payload.get('phone'),
+            'desktop_image_in_request': bool(screen_image and payload.get('screen_source') != 'virtual_room'),
             'avatar':str(cfg.get('selected_model') or '').replace('\\','/').split('/')[-1][:120]}
         from model_identity import identity_reply
         live_context['app_context']['llm']=identity_reply('what model are you using?',llm,cfg).get('model_identity',{})
+        from avatar_room import room_context, requested_action
+        room_state=room_context(payload.get('room_context')) if not features().guest() and not getattr(app.state,'tracking_only',False) else None
+        if room_state:
+            room_state['visual_snapshot']=bool(screen_image and payload.get('screen_source')=='virtual_room')
+            room_state['exploration_requested']=requested_action(text)=='explore'
+            live_context['app_context']['room']=room_state
+        if payload.get('screen_source')=='virtual_room':live_context['app_context']['image_source']='virtual room renderer, not the desktop or a physical camera'
         reply = await run_in_threadpool(llm.chat, text, screen_image, avatar_image, **live_context) if avatar_image or live_context or agent_brief else await run_in_threadpool(llm.chat, text, screen_image)
 
     from user_address import address_text
@@ -2542,11 +3150,27 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
     if offer_search and not attached and not payload.get('screen_reaction') and not payload.get('camera_reaction'):
         from search_confirmation import search_consent
         reply=search_consent.offer(text,reply,getattr(llm,'reply_language','English'))
-    reply_mood=getattr(llm,'last_reply_mood',None) if not command_reply else None
-    if reply_mood not in ('surprised','sparkle'):reply_mood=None
+
+    # OpenAmika-style: the model emits a register-key tag (e.g. casual_shy). The avatar reads
+    # coarse visual moods, so map the tag through visual_mood instead of comparing it to them.
+    # A command reply never went through the model, so it must not inherit a stale tag.
+    from companion_studio_settings import EMOTIONS, visual_mood
+    emotion_tag = getattr(llm, 'last_emotion_tag', None) if not command_reply else None
+    if emotion_tag not in EMOTIONS:
+        emotion_tag = None
+    if emotion_tag:
+        reply_mood = visual_mood(emotion_tag)
+    else:
+        reply_mood=getattr(llm,'last_reply_mood',None) if not command_reply else None
+        if reply_mood not in ('surprised','sparkle'):
+            from companion_emotions import reply_emotion
+            from avatar_room import wants_exploration
+            reply_mood=reply_emotion(text,reply,exploring=wants_exploration(text) and isinstance(payload.get('avatar_room'),list) and 'explore' in payload['avatar_room'])
     avatar_motion=None
+    if game_result:
+        avatar_motion = game_result
     from persona_grounding import greeting
-    if not command_reply and not payload.get('screen_reaction') and greeting(text) and payload.get('avatar_can_greet') is True and not getattr(app.state,'tracking_only',False):
+    if not avatar_motion and not command_reply and not payload.get('screen_reaction') and greeting(text) and payload.get('avatar_can_greet') is True and not getattr(app.state,'tracking_only',False):
         avatar_motion='greeting_wave'
     if not avatar_motion and not command_reply and not payload.get('screen_reaction') and payload.get('avatar_can_chest_tap') is True and not getattr(app.state,'tracking_only',False):
         from avatar_gestures import conversational_gesture
@@ -2568,7 +3192,7 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
     audio_url = None
     voice_error = None
     try:
-        path = await tts.speak_to_file_async(reply)
+        path = await tts.speak_to_file_async(reply, emotion=emotion_tag)
         if path:
             audio_url = f"/audio/{os.path.basename(path)}"
     except Exception as exc:
@@ -2625,10 +3249,9 @@ async def remove_chat_attachment(token:str):
     return {'ok':True}
 
 
-def phone_command_allowed(cfg, payload):
-    """A remote phone may drive the PC only when that is separately enabled."""
-    return bool(cfg.get('computer_control_enabled', False) and
-        (not payload.get('phone') or cfg.get('phone_system_access_enabled', False)))
+def local_pc_command_allowed(cfg, payload):
+    """Generic Companion actions run locally. Paired phone commands have their own allowlist."""
+    return bool(cfg.get('computer_control_enabled', False) and not payload.get('phone'))
 
 @app.post('/api/commands/decide')
 async def decide_companion_command(payload:dict):
@@ -2645,7 +3268,7 @@ async def decide_companion_command(payload:dict):
         if cfg.get('conversation_mode')=='friend':
             from conversation_modes import teacher_prompt
             return {'reply':teacher_prompt(agent=agent_surface),'mode_required':'teacher','mode_guide':'teacher'}
-        if not phone_command_allowed(cfg,{'phone':channel=='phone'}):return JSONResponse({'error':'Computer access is disabled.'},403)
+        if not local_pc_command_allowed(cfg,{'phone':channel=='phone'}):return JSONResponse({'error':'Computer access is disabled.'},403)
         from assistant_commands import background_sequence, run_command
         # An approved sequence reports each step instead of staying silent until the last.
         pending=await run_in_threadpool(background_sequence,text,True,cfg.get('assistant_name','Sakura'),channel,bindings)
@@ -2658,7 +3281,7 @@ async def decide_companion_command(payload:dict):
 
 @app.post("/api/chat")
 async def chat(payload: dict):
-    from response_evidence import Evidence, UNKNOWN, retrieve, threshold, response_answer
+    from response_evidence import Evidence, retrieve, threshold, response_answer
     text=payload.get('text')
     if not isinstance(text,str) or not text.strip():
         return JSONResponse({'error':'empty message'},400)
@@ -2666,6 +3289,64 @@ async def chat(payload: dict):
     if features().guest():
         try:return await run_in_threadpool(features().guest_reply,llm,text)
         except ValueError as error:return JSONResponse({'error':str(error)},400)
+    if payload.get('camera_question'):
+        if EDITION=='vtuber' or getattr(app.state,'tracking_only',False):
+            return JSONResponse({'error':'Camera questions need Sakura Companion.'},409)
+        import base64, binascii
+        image=payload.get('camera_image')
+        try:
+            if not isinstance(image,str) or not 4<=len(image)<=1_000_000:raise ValueError()
+            if not base64.b64decode(image,validate=True).startswith(b'\xff\xd8\xff'):raise ValueError()
+        except (ValueError,binascii.Error):
+            return JSONResponse({'error':'Take a fresh camera image first.'},400)
+        if llm is None or (llm.native_camera_model() is None and not (await run_in_threadpool(get_vision_status))['ready']):
+            return JSONResponse({'error':'Load a vision model in Companion on the PC. For Sakura Local AI, load its matching vision projector.'},503)
+        try:
+            answer=await run_in_threadpool(llm.answer_camera_question,image,text,payload.get('camera_context'))
+        except Exception:
+            return JSONResponse({'error':'The vision model could not answer. Check the model on the PC and retry.'},502)
+        return {'reply':answer,'speech_reply':answer,'audio':None,'response_kind':'camera_question'}
+    if EDITION != 'vtuber' and not getattr(app.state,'tracking_only',False) and not any(payload.get(key) for key in
+            ('attachments','screen_reaction','camera_reaction','screen_observation','ai_vtuber')):
+        from assistant_commands import paired_power_or_game, phone_pc_reply
+        phone=bool(payload.get('phone'))
+        reply=None
+        if phone and payload.get('_phone_identity'):
+            from agent_handoff import goal_for
+            goal=goal_for(text)
+            if goal:
+                from assistant_commands import _can_use_paired_pc
+                if not _can_use_paired_pc(get_settings(), True):
+                    reply='Enable Teacher mode, computer access, and phone system tools on the PC first.'
+                else:
+                    from agent_runtime import runtime
+                    # Requests can queue work, but only the interactive Agent panel can plan and approve it.
+                    workspace=BASE_DIR/'desktop-profile'/'phone-agent-workspace'
+                    workspace.mkdir(parents=True,exist_ok=True)
+                    task=await run_in_threadpool(runtime.new_run,goal,str(workspace),phone_task=True)
+                    reply='Task queued in Sakura Agent on the PC. Open Recent tasks to plan it and approve each workspace step. Task ID: '+task['id']
+        if reply is None:
+            reply=await run_in_threadpool(paired_power_or_game,text,get_settings,phone,payload.get('_phone_identity'))
+        if phone and reply is None:
+            reply=await run_in_threadpool(phone_pc_reply,text,get_settings)
+        if reply is not None:
+            return {'reply':reply,'speech_reply':reply,'audio':None,'response_kind':'pc_action'}
+    if (payload.get('surface') in ('companion','agent') and not payload.get('phone')
+            and not any(payload.get(key) for key in ('attachments','screen_reaction','camera_reaction','screen_observation','ai_vtuber'))):
+        from conversation_modes import feature_help
+        guide = feature_help(text)
+        if guide:
+            if llm:await run_in_threadpool(llm.remember_exchange,text,guide)
+            return {'reply':guide,'speech_reply':guide,'audio':None,'response_kind':'feature_help'}
+    # "I have the new api key" opens the field instead of describing where it lives.
+    from api_key_chat import key_request, open_reply
+    if key_request(text):
+        if payload.get('phone'):
+            # A phone cannot open the PC's settings window, so it names the screen instead.
+            reply='Add the key in Settings, AI and LLM on the PC. The phone uses the PC account.'
+            return {'reply':reply,'speech_reply':reply,'audio':None,'response_kind':'settings'}
+        reply=open_reply()
+        return {'reply':reply,'speech_reply':reply,'audio':None,'response_kind':'settings','open_api_key':True}
     from conversation_modes import work_recall_request
     from memory_archaeology import service as archaeology_service
     archive=archaeology_service()
@@ -2693,6 +3374,20 @@ async def chat(payload: dict):
         if followup:
             text=followup
             payload={**payload,'text':followup}
+    # A Drive document is read here, before the reply, so the model quotes the file itself.
+    # An unreadable or missing file is answered plainly instead of letting the model describe it.
+    # An already-attached file wins: "summarize this file" means the attachment, not a Drive search.
+    if not payload.get('attachments'):
+        from drive_chat import open_document, current_document
+        channel = 'phone' if payload.get('phone') else ('ai-vtuber' if payload.get('ai_vtuber') else 'desktop')
+        opened = await run_in_threadpool(open_document, text, channel)
+        if opened and opened.get('final'):
+            reply = opened.get('reply', '')
+            return {'reply': reply, 'speech_reply': reply, 'audio': None, 'response_kind': 'conversation'}
+        document = (opened or {}).get('attachment') or current_document(channel)
+        if document:
+            from chat_attachments import attachments as attachment_store
+            payload['attachments'] = [*payload.get('attachments', []), attachment_store.put(document)]
     from avatar_expression_command import request_from_speech as expression_request
     expression=expression_request(text,cfg.get('assistant_name','Sakura'))
     if expression:
@@ -2700,12 +3395,24 @@ async def chat(payload: dict):
                f'I’ll try the {expression["label"]} expression on the loaded model.')
         return {'reply':reply,'speech_reply':reply,'audio':None,'voice_error':None,
                 'avatar_expression':expression,'response_kind':'action'}
+    # A drawn image is a GPU task, so it is handed to the Agent comfy tools rather than answered by
+    # the language model (which has no image path and refuses). This runs in both Friend and Teacher
+    # mode, but the GPU steps (comfy.start, image.generate) still follow the Agent approval policy:
+    # they pause for review in Ask/Balanced mode, and run without a prompt when the policy is Full.
+    if not any(payload.get(k) for k in ('screen_reaction','camera_reaction','screen_observation','ai_vtuber','attachments')):
+        from agent_runtime import IMAGE_CREATION_REQUEST
+        if IMAGE_CREATION_REQUEST.search(text):
+            from teacher_agent_chat import teacher_agent_chat
+            image_reply=await run_in_threadpool(teacher_agent_chat.image_request,text,cfg,llm,payload)
+            if image_reply is not None:
+                image_reply['speech_reply']=image_reply.get('reply','')
+                if llm:await run_in_threadpool(llm.remember_exchange,text,image_reply['reply'])
+                return image_reply
     if not any(payload.get(k) for k in ('screen_reaction','camera_reaction','screen_observation','ai_vtuber')):
         from conversation_modes import mode_command,mode_help,work_request,teacher_prompt,MODE_PATH
         # Use saved application state on every turn, including after a worker
         # was replaced by game/vision routing. Dialogue is not mode authority.
         if llm:llm.conversation_mode=cfg.get('conversation_mode','friend')
-        if llm:llm.delivery_spice=cfg.get('delivery_spice','mild')
         switch=mode_command(text)
         if switch:
             save_settings({'conversation_mode':switch})
@@ -2728,17 +3435,32 @@ async def chat(payload: dict):
             selected=cfg.get('conversation_mode','friend')
             reply=selected.title()+' mode is currently on.'
             return {'reply':reply,'speech_reply':reply,'audio':None,'conversation_mode':selected,'mode_guide':selected}
+        try:
+            from booking_workflow import handle as booking_handle
+            booking=await run_in_threadpool(booking_handle,text,
+                'phone' if payload.get('phone') else 'desktop',
+                allow_new=cfg.get('conversation_mode','friend')=='teacher')
+        except (OSError,TimeoutError) as error:
+            return {'reply':'I could not read the travel/shopping request: '+str(error)[:200],'audio':None}
+        if booking:
+            if booking.get('needs_teacher'):
+                reply=teacher_prompt(agent=agent_surface)
+                if llm:await run_in_threadpool(llm.remember_exchange,text,reply)
+                return {'reply':reply,'speech_reply':reply,'audio':None,'mode_required':'teacher',
+                        'mode_guide':'teacher','booking_workflow':booking.get('booking_workflow')}
+            if llm:await run_in_threadpool(llm.remember_exchange,text,booking.get('reply',''))
+            return booking
     if not any(payload.get(k) for k in ('screen_reaction','camera_reaction','screen_observation','ai_vtuber')):
         from hardware_details import answer
         hardware_cfg=dict(cfg)
-        if not phone_command_allowed(cfg,payload):hardware_cfg['computer_control_enabled']=False
+        if not local_pc_command_allowed(cfg,payload):hardware_cfg['computer_control_enabled']=False
         hardware_reply=await run_in_threadpool(answer,text,hardware_cfg)
         if hardware_reply is not None:
             hardware_reply['speech_reply']=hardware_reply['reply']
             if llm:await run_in_threadpool(llm.remember_exchange,text,hardware_reply['reply'])
             return hardware_reply
     from teacher_agent_chat import teacher_agent_chat
-    task_reply=await run_in_threadpool(teacher_agent_chat.handle,text,cfg,llm,payload)
+    task_reply=None if payload.get('phone') else await run_in_threadpool(teacher_agent_chat.handle,text,cfg,llm,payload)
     if task_reply is not None:
         task_reply['speech_reply']=task_reply['reply']
         if llm:await run_in_threadpool(llm.remember_exchange,text,task_reply['reply'])
@@ -2783,7 +3505,7 @@ async def chat(payload: dict):
     # evidence stage called run_command directly and executed desktop actions unapproved.
     try:
         from command_approval import required as approval_required, propose as propose_action
-        needs_review=bool(phone_command_allowed(cfg,payload) and approval_required(text,cfg))
+        needs_review=bool(local_pc_command_allowed(cfg,payload) and approval_required(text,cfg))
         if needs_review:
             identifier=propose_action(text,'phone' if payload.get('phone') else ('ai-vtuber' if payload.get('ai_vtuber') else 'desktop'))
     except ImportError:
@@ -2794,7 +3516,7 @@ async def chat(payload: dict):
     if needs_review:
         return {'reply':'Review this PC action before it runs: '+text,'audio':None,'command_approval':identifier}
     try:
-        raw=await run_in_threadpool(retrieve,text,cfg,memory)
+        raw=await run_in_threadpool(retrieve,text,cfg,memory,allow_actions=not payload.get('phone'))
     except Exception:
         raw=None
     if isinstance(raw,Evidence) and raw.method=='weather/news retrieval':
@@ -2816,14 +3538,70 @@ async def chat(payload: dict):
 
 @app.get('/api/companion/agent-tasks/{identifier}')
 async def companion_agent_status(identifier:str):
+    if EDITION=='vtuber' or get_settings().get('conversation_mode')!='teacher' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Task controls are available in Companion Teacher mode.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task controls are unavailable in guest mode.'},403)
     from teacher_agent_chat import teacher_agent_chat
     try:return teacher_agent_chat.status(identifier)
+    except ValueError as error:return JSONResponse({'error':str(error)},404)
+
+@app.get('/api/companion/agent-tasks')
+async def companion_agent_list():
+    if EDITION=='vtuber' or get_settings().get('conversation_mode')!='teacher' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Task controls are available in Companion Teacher mode.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task controls are unavailable in guest mode.'},403)
+    from teacher_agent_chat import teacher_agent_chat
+    return teacher_agent_chat.controls.handle('list my tasks',get_settings(),llm,{})
+
+@app.post('/api/companion/agent-tasks/{identifier}/control')
+async def companion_agent_control(identifier:str,payload:dict):
+    if EDITION=='vtuber' or get_settings().get('conversation_mode')!='teacher' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Task controls are available in Companion Teacher mode.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task controls are unavailable in guest mode.'},403)
+    if set(payload)-{'operation','confirmation'}:return JSONResponse({'error':'Unexpected task-control fields.'},400)
+    from teacher_agent_chat import teacher_agent_chat
+    try:
+        if payload.get('operation')=='inspect':
+            await run_in_threadpool(teacher_agent_chat.prepare_inspection,identifier,'Inspect the selected task webpage.',llm)
+            return teacher_agent_chat.controls.reply(teacher_agent_chat.agent.state(identifier),'Live inspection prepared. Review any pending action below.')
+        return await run_in_threadpool(teacher_agent_chat.controls.control,identifier,payload.get('operation'),llm,payload.get('confirmation'))
+    except (ValueError,OSError) as error:return JSONResponse({'error':str(error)},400)
+
+@app.post('/api/companion/agent-tasks/{identifier}/page-action')
+async def companion_agent_page_action(identifier:str,payload:dict):
+    if EDITION=='vtuber' or get_settings().get('conversation_mode')!='teacher' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Task controls are available in Companion Teacher mode.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task controls are unavailable in guest mode.'},403)
+    if set(payload)-{'tool','arguments'} or not isinstance(payload.get('arguments'),dict):return JSONResponse({'error':'Choose a task-page action and its arguments.'},400)
+    from teacher_agent_chat import teacher_agent_chat
+    try:return await run_in_threadpool(teacher_agent_chat.page_action,identifier,payload.get('tool'),payload['arguments'],llm)
+    except (ValueError,OSError) as error:return JSONResponse({'error':str(error)},400)
+
+@app.get('/api/companion/agent-tasks/{identifier}/preview')
+async def companion_agent_preview(identifier:str, request: Request):
+    if not _started_locally(request):
+        return JSONResponse({'error': 'Open task previews from this app.'}, 403)
+    if EDITION=='vtuber' or get_settings().get('conversation_mode')!='teacher' or getattr(app.state,'tracking_only',False):
+        return JSONResponse({'error':'Task views are available in Companion Teacher mode.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task views are unavailable in guest mode.'},403)
+    from teacher_agent_chat import teacher_agent_chat
+    try:
+        teacher_agent_chat.agent.state(identifier)
+        image=await run_in_threadpool(teacher_agent_chat.agent.local_browser.preview,identifier)
+        return Response(image,media_type='image/png',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
     except ValueError as error:return JSONResponse({'error':str(error)},404)
 
 @app.post('/api/companion/agent-tasks/{identifier}/decide')
 async def companion_agent_decide(identifier:str,payload:dict):
     if get_settings().get('conversation_mode')!='teacher' or not llm or getattr(app.state,'tracking_only',False):
         return JSONResponse({'error':'Switch to Teacher mode to approve this task.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task controls are unavailable in guest mode.'},403)
     from teacher_agent_chat import teacher_agent_chat
     try:return teacher_agent_chat.decide(identifier,payload.get('action'),payload.get('approved'),llm)
     except ValueError as error:return JSONResponse({'error':str(error)},400)
@@ -2832,6 +3610,8 @@ async def companion_agent_decide(identifier:str,payload:dict):
 async def companion_agent_schedule(identifier:str,payload:dict):
     if get_settings().get('conversation_mode')!='teacher' or getattr(app.state,'tracking_only',False):
         return JSONResponse({'error':'Switch to Teacher mode to approve the schedule.'},409)
+    from personal_features import features
+    if features().guest():return JSONResponse({'error':'Task controls are unavailable in guest mode.'},403)
     from teacher_agent_chat import teacher_agent_chat
     try:return teacher_agent_chat.schedule(identifier,payload.get('approved'))
     except ValueError as error:return JSONResponse({'error':str(error)},400)
@@ -2844,16 +3624,47 @@ async def generate_reply_speech(payload: dict):
         return JSONResponse({'error': 'Speech text is empty or too long.'}, 400)
     if not tts:
         return JSONResponse({'error': 'Speech is unavailable.'}, 503)
+    avatar_gender = payload.get('avatar_gender')
+    if avatar_gender not in (None, 'female', 'male'):
+        return JSONResponse({'error': 'Invalid avatar voice selection.'}, 400)
     try:
-        path = await tts.speak_to_file_async(text)
-        return {'audio': f'/audio/{os.path.basename(path)}' if path else None, 'voice_notice': speech_notice(path)}
+        from companion_performance import sentence_performance
+        from personal_features import features
+        requested_emotion = payload.get('emotion')
+        if requested_emotion is None:
+            from companion_studio_settings import EMOTIONS
+            tag = getattr(llm, 'last_emotion_tag', None)
+            requested_emotion = tag if tag in EMOTIONS else None
+        performance = (sentence_performance(text, requested_emotion)
+                       if EDITION != 'vtuber' and not getattr(app.state, 'tracking_only', False) and not features().guest() else None)
+        voice = tts
+        if payload.get('pronunciation_applied') is True:
+            import copy
+            voice = copy.copy(tts)
+            voice._pronunciation_applied = True
+        options = {'emotion': performance['key']} if performance else {}
+        if avatar_gender:
+            options['avatar_gender'] = avatar_gender
+        path = await voice.speak_to_file_async(text, **options)
+        return {'audio': f'/audio/{os.path.basename(path)}' if path else None,
+                'voice_notice': speech_notice(path), 'performance': performance}
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, 400)
     except Exception as exc:
         return JSONResponse({'error': str(exc)}, 503)
 
 
 @app.post('/api/assistant/greeting')
-async def assistant_greeting():
+async def assistant_greeting(generated:int=0):
     if getattr(app.state,'tracking_only',False):return {'reply':'','audio':None}
+    if generated:
+        if llm is None:return JSONResponse({'error':'Choose an AI model before starting a greeting.'},409)
+        try:
+            reply=await run_in_threadpool(llm.startup_greeting)
+        except Exception as error:
+            return JSONResponse({'error':f'Startup greeting failed: {error}'},503)
+        if not reply:return JSONResponse({'error':'The selected AI model returned no greeting.'},503)
+        return {'reply':reply,'audio':None}
     from user_address import greeting
     return {'reply':greeting(get_settings().get('user_address','sir')),'audio':None}
 
@@ -2865,7 +3676,11 @@ async def kokoro_status():
 
 
 @app.post('/api/tts/kokoro')
-async def prepare_kokoro():
+async def prepare_kokoro(startup: bool = False):
+    if startup:
+        from voice_catalog import uses_kokoro
+        if not uses_kokoro(get_settings().get('selected_voice')):
+            return {'phase': 'skipped'}
     from kokoro_speech import prepare
     try:return await run_in_threadpool(prepare)
     except RuntimeError as exc:return JSONResponse({'error':str(exc)},503)
@@ -2995,6 +3810,10 @@ async def stop_vtuber_voice_changer():
 async def speech_to_text(audio: UploadFile = File(...)):
     """Receive audio blob from browser mic, transcribe with Whisper."""
     global stt_task
+    if stt is None and stt_task is not None and stt_task.done():
+        # A load that failed once (a network blip, a busy disk) must not leave the microphone
+        # dead for the rest of the session; the next recording gets a fresh attempt.
+        stt_task = None
     if stt is None and stt_task is None and stt_loader is not None:
         stt_task = asyncio.create_task(asyncio.to_thread(stt_loader))
     if stt is None and stt_task is not None and not stt_task.done():
@@ -3040,7 +3859,7 @@ async def speech_to_text(audio: UploadFile = File(...)):
     if not await run_in_threadpool(accepts_microphone,wav_path.read_bytes()):
         tmp.unlink(missing_ok=True)
         wav_path.unlink(missing_ok=True)
-        return {"text":"","speaker_rejected":True}
+        return {"text":"","speaker_rejected":True,'speaker_message':'Speech was captured, but your voice profile did not match or the recogniser is unavailable. Open Voice & speech → Recognised voices and re-record a clear sentence using this microphone.'}
 
     # Transcribe
     import numpy as np
@@ -3072,7 +3891,20 @@ async def clear_history():
     attachments.clear()
     from search_confirmation import search_consent
     search_consent.clear()
-    llm.clear_history()
+    # Respect chat_retention_days setting: only keep recent history
+    # 0 means keep all history indefinitely
+    retention_days = get_settings().get("chat_retention_days", 30)
+    if retention_days > 0:
+        # Keep only the most recent messages; drop older ones
+        # We preserve the last (retention_days * 2) messages as a rough filter.
+        # This is a simple count-based approach since entries lack timestamps.
+        max_keep = max(1, int(retention_days) * 2)
+        if len(llm.history) > max_keep:
+            llm.history = llm.history[-max_keep:]
+    else:
+        llm.history.clear()
+    llm._memory_epoch += 1
+    llm._save_memory()
     return {"ok": True}
 
 
@@ -3129,6 +3961,40 @@ async def personas_status(request: Request):
         return JSONResponse({'error': 'Personas are unavailable in tracking-only mode.'}, 409)
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(llm.persona_status)
+
+
+@app.get('/api/companion/group')
+async def companion_group_cast(request: Request):
+    from companion_dialogue import group_cast
+    from personal_features import features
+    from starlette.concurrency import run_in_threadpool
+
+    if not _started_locally(request):
+        return JSONResponse({'error': 'Group chat is available on this computer.'}, 403)
+    if llm is None or getattr(app.state, 'tracking_only', False) or features().guest():
+        return JSONResponse({'error': 'Group chat requires Companion AI.'}, 409)
+    cast = await run_in_threadpool(group_cast, llm)
+    return {'items': [{'id': key, 'name': role[0]} for key, role in cast.items()]}
+
+
+@app.post('/api/companion/group/turn')
+async def companion_group_turn(request: Request, payload: dict):
+    from companion_dialogue import group_turn
+    from personal_features import features
+    from starlette.concurrency import run_in_threadpool
+
+    if not _started_locally(request):
+        return JSONResponse({'error': 'Group chat is available on this computer.'}, 403)
+    if llm is None or getattr(app.state, 'tracking_only', False) or features().guest():
+        return JSONResponse({'error': 'Group chat requires Companion AI.'}, 409)
+    try:
+        replies = await run_in_threadpool(
+            group_turn, llm, payload.get('participants'), payload.get('text'), payload.get('history', []))
+    except ValueError as error:
+        return JSONResponse({'error': str(error)}, 400)
+    except requests.RequestException:
+        return JSONResponse({'error': 'The AI provider could not reply. Check Settings > AI & LLM.'}, 502)
+    return {'replies': replies}
 
 
 @app.post('/api/personas/import')
@@ -3201,6 +4067,32 @@ async def long_term_memory_search(request: Request, payload: dict):
     return await run_in_threadpool(llm.memory_store.search,query,limit)
 
 
+# ── ComfyUI installer ──────────────────────────────────────────
+@app.get('/api/comfy/install')
+async def comfy_install_state():
+    import comfy_tools
+    return {'plan': await run_in_threadpool(comfy_tools.install_plan), 'state': comfy_tools.install_state()}
+
+
+@app.post('/api/comfy/install')
+async def comfy_install(request: Request, payload: dict):
+    """Start the pinned portable download in the background; the consent is what opens it."""
+    import comfy_tools
+    if not _started_locally(request):
+        return JSONResponse({'error': 'ComfyUI can only be installed from this computer.'}, 403)
+    if payload.get('consent') is not True:
+        return JSONResponse({'error': 'Sakura will not start a 2 GB download without an explicit yes.'}, 400)
+    return await run_in_threadpool(comfy_tools.install_start)
+
+
+@app.post('/api/comfy/install/cancel')
+async def comfy_install_cancel(request: Request):
+    import comfy_tools
+    if not _started_locally(request):
+        return JSONResponse({'error': 'ComfyUI can only be installed from this computer.'}, 403)
+    return comfy_tools.install_cancel()
+
+
 # ── entry point ────────────────────────────────────────────────
 def _agent_cloud_choice(provider):
     """Validated cloud settings for a provider with a saved key, or None when it cannot plan.
@@ -3240,6 +4132,19 @@ def _agent_cloud_choice(provider):
     return {'provider': provider, 'model': model, 'key': key, 'endpoint': base,
             'vision': bool(vision), 'local': urlsplit(base).hostname in LOOPBACK}
 
+def _phone_local_model():
+    from game_startup import snapshot, decision
+    cfg=get_settings()
+    plan=decision(cfg,snapshot())
+    if plan['blocked']:raise ValueError(plan['reason'])
+    selected=_agent_model_for('ollama')
+    if plan['active']:
+        selected.configure_local(plan['model'],cfg.get('ollama_models_folder',''),False,
+                                 cfg.get('ollama_context',4096),cfg.get('local_timeout',20))
+    selected.fallback_enabled=False
+    return selected
+
+
 def _agent_model_for(choice='current'):
     if choice=='auto':
         from model_choice import ModelChoice
@@ -3259,6 +4164,10 @@ def _agent_model_for(choice='current'):
         if choice.startswith('ollama:'):
             model_name=choice.partition(':')[2]
             if model_name not in _agent_local_model_names(cfg):raise ValueError('That local model is not installed in Sakura’s selected Ollama folder. Refresh the Agent and choose an installed model.')
+        if not cfg.get('ollama_models_folder','').strip() and not str(model_name).startswith('sakura-native:'):
+            from ollama_runtime import ensure_default_server
+            if not ensure_default_server(retry=True):
+                raise ValueError('Ollama could not start. Check that Ollama is installed or select the model folder in Local AI.')
         selected=copy.copy(llm)
         selected.configure_local(model_name,cfg.get('ollama_models_folder',''),
             cfg.get('gemini_fallback_enabled',False),cfg.get('ollama_context',4096),cfg.get('local_timeout',20))
@@ -3278,8 +4187,11 @@ def _agent_provider_status():
     if not llm:return []
     cfg=get_settings()
     configured=str(cfg.get('ollama_model',llm.model));names=_agent_local_model_names(cfg)
-    providers=[{'id':'ollama','label':'Configured local model · '+configured,'ready':not getattr(llm,'tracking_only',False)}]
-    providers.extend({'id':'ollama:'+name,'label':'Local · '+name,'ready':not getattr(llm,'tracking_only',False)} for name in names if name!=configured)
+    from ollama_runtime import _bundled_executable
+    usable=not getattr(llm,'tracking_only',False) and bool(_bundled_executable())
+    providers=[{'id':'ollama','label':'Configured local model · '+configured,'ready':usable and
+                (configured in names or configured+':latest' in names)}]
+    providers.extend({'id':'ollama:'+name,'label':'Local · '+name,'ready':usable} for name in names if name!=configured)
     providers.append({'id':'gemini','label':'Google Gemini · '+str(llm.gemini_model),'ready':bool(llm.gemini_api_key)})
     from cloud_api import PROVIDERS
     for provider in PROVIDERS:
@@ -3288,7 +4200,8 @@ def _agent_provider_status():
     return providers
 
 def _agent_local_model_names(settings):
-    folder=Path(settings.get('ollama_models_folder') or 'llm-models').expanduser()
+    from ollama_runtime import default_models_store
+    folder=Path(settings.get('ollama_models_folder') or default_models_store()).expanduser()
     if not folder.is_absolute():folder=BASE_DIR/folder
     names=set()
     for root in (folder/'manifests-v2',folder/'manifests'):
@@ -3311,7 +4224,10 @@ if EDITION!='vtuber':
     install_companion_speakers(app,lambda:not getattr(app.state,'tracking_only',False) and not __import__('personal_features').features().guest())
     app.include_router(gui_server.archaeology_router(lambda:llm,_started_locally,lambda:not getattr(app.state,'tracking_only',False)))
     from companion_features import router as companion_features_router
-    app.include_router(companion_features_router(_started_locally,lambda:not getattr(app.state,'tracking_only',False),lambda:llm))
+    app.include_router(companion_features_router(_started_locally,lambda:not getattr(app.state,'tracking_only',False),lambda:llm,_phone_local_model))
+    from companion_studio_api import router as companion_studio_router
+    app.include_router(companion_studio_router(_started_locally,lambda:not getattr(app.state,'tracking_only',False),_agent_provider_status,get_settings,lambda:llm,_agent_model_for,chat,
+        roles_allowed=lambda:not getattr(app.state,'game_model_active',False) and not getattr(llm,'game_resource_hold','')))
     from agent_api import agent_router
     app.include_router(agent_router(_agent_model_for,lambda:not getattr(app.state,'tracking_only',False) and not __import__('personal_features').features().guest(),_agent_provider_status,_agent_voice_transcribe))
 from model_library import router as model_library_router
@@ -3327,20 +4243,24 @@ app.include_router(local_model_library_router(MODELS_DIR, _started_locally))
 async def game_mode_model(payload: dict):
     if type(payload.get('active')) is not bool:return JSONResponse({'error':'active must be true or false'},400)
     if not llm or EDITION=='vtuber' or getattr(app.state,'tracking_only',False):return JSONResponse({'error':'AI model switching requires Companion AI mode.'},409)
+    setup=getattr(app.state,'local_setup',None)
+    if setup is not None and not setup.done():await asyncio.shield(setup)
     cfg=get_settings();active=payload['active']
     if cfg.get('llm_provider')!='ollama':return {'ok':True,'model':None,'provider':cfg.get('llm_provider')}
-    model=(cfg.get('game_ollama_model') if active else '') or cfg['ollama_model']
+    from game_startup import SMALL_MODEL
+    model=((cfg.get('game_ollama_model') or SMALL_MODEL) if active else cfg['ollama_model'])
     try:
         if getattr(app.state,'game_cloud_fallback_active',False):
             app.state.game_model_active=active
-            return {'ok':True,'model':model,'provider':getattr(llm,'provider','')}
+            return {'ok':True,'model':model,'provider':getattr(llm,'provider',''),'cloud_fallback':True}
         from local_model_manager import model_details
         if active and cfg.get('game_ollama_model'):
             details=await run_in_threadpool(model_details,model,cfg.get('ollama_models_folder',''))
             if not details['vision']:raise ValueError('The game model must support vision for screen understanding. Select a vision model in AI settings.')
-        await run_in_threadpool(llm.configure_local,model,cfg.get('ollama_models_folder',''),cfg.get('gemini_fallback_enabled',False),cfg.get('ollama_context',4096),cfg.get('local_timeout',20),validate=True)
+        plan=await prepare_game_local(cfg,active)
         app.state.game_model_active=active
-        return {'ok':True,'model':model,'provider':'ollama'}
+        return {'ok':True,'model':model,'provider':getattr(llm,'provider','ollama'),
+                'cloud_fallback':getattr(app.state,'game_cloud_fallback_active',False),'local_ai_paused':getattr(llm,'game_resource_hold',''),'game':plan}
     except Exception as error:return JSONResponse({'error':str(error)},400)
 
 

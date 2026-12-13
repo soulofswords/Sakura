@@ -30,7 +30,7 @@ def _clip(value,limit):
     if not isinstance(value,str):
         return '',False
     text=unicodedata.normalize('NFC',value).replace('\r\n','\n').replace('\r','\n')
-    text=re.sub(r'[ \t]+(?=\n|$)','',text).strip()
+    text='\n'.join(line.rstrip(' \t') for line in text.split('\n')).strip()
     return text[:limit],len(text)>limit
 
 
@@ -189,7 +189,7 @@ def parse(raw,file_name=''):
             return {'ok':False,'error':'The card text is too large to import.'}
         try:
             payloads=[json.loads(text)]
-        except ValueError:
+        except (ValueError,RecursionError):
             return {'ok':False,'error':'The JSON in that file could not be read.'}
     for payload in payloads:
         if not isinstance(payload,dict):

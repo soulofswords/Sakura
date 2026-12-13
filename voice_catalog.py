@@ -19,6 +19,9 @@ VOICE_PRESETS += [
     {'id':'kokoro_hm_omega_hindi','name':'Omega · Hindi · masculine','voice':'hm_omega','backend':'kokoro','gender':'Male','language':'Hindi','kokoro_language':'hi','rate':'+0%','pitch':'+0Hz','desc':'Local Kokoro · conversational masculine Hindi; alternative, not the Instagram speaker'},
     {'id':'kokoro_hm_psi_hinglish','name':'Psi · Hinglish · masculine','voice':'hm_psi','backend':'kokoro','gender':'Male','language':'Hinglish','kokoro_language':'hi','rate':'+0%','pitch':'+0Hz','desc':'Local Kokoro · conversational masculine Hinglish; alternative, not the Instagram speaker'},
     {'id':'rvc_custom','name':'Custom RVC','voice':'rvc','gender':'Custom','language':'English','rate':'+0%','pitch':'+0Hz','desc':'Imported RVC voice; local Kokoro base speech'},
+    {'id':'gpt_sovits_en','name':'GPT-SoVITS · English','voice':'default','backend':'gpt_sovits','gender':'Female','language':'English','rate':'+0%','pitch':'+0Hz','desc':'GPT-SoVITS character voice (requires GPT-SoVITS server at localhost:9880)'},
+    {'id':'gpt_sovits_zh','name':'GPT-SoVITS · Chinese','voice':'default','backend':'gpt_sovits','gender':'Female','language':'Chinese','rate':'+0%','pitch':'+0Hz','desc':'GPT-SoVITS character voice (requires GPT-SoVITS server at localhost:9880)'},
+    {'id':'gpt_sovits_ja','name':'GPT-SoVITS · Japanese','voice':'default','backend':'gpt_sovits','gender':'Female','language':'Japanese','rate':'+0%','pitch':'+0Hz','desc':'GPT-SoVITS character voice (requires GPT-SoVITS server at localhost:9880)'},
 ]
 _old_female=['sakura_ava','emma_energetic','jenny_companion','michelle_soft','sonia_maid','aria_confident','libby_english','natasha_english','clara_english','ana_english']
 _old_male=['guy_english','andrew_english','brian_english','christopher_english','eric_english','roger_english','steffan_english','ryan_english','thomas_english','liam_english']
@@ -42,7 +45,22 @@ def canonical_voice_id(value):
     return DEFAULT_VOICE_ID
 
 
+def uses_kokoro(preset_id):
+    return canonical_voice_id(preset_id).startswith(('kokoro_', 'rvc_'))
+
+
 def voice_language(preset_id):
     if str(preset_id).startswith('system_hi_'):return 'Hindi'
     preset_id=canonical_voice_id(preset_id)
     return next((p['language'] for p in VOICE_PRESETS if p['id']==preset_id),'English')
+
+
+def avatar_voice_preset(preset_id, gender):
+    if gender not in ('female', 'male'):
+        return preset_id
+    current = next((preset for preset in VOICE_PRESETS if preset['id'] == preset_id), None)
+    if not current or current.get('backend') != 'kokoro' or current['gender'].lower() == gender:
+        return preset_id
+    return next((preset['id'] for preset in VOICE_PRESETS
+                 if preset.get('backend') == 'kokoro' and preset['language'] == current['language']
+                 and preset['gender'].lower() == gender), preset_id)

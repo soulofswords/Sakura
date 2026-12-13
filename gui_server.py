@@ -104,7 +104,8 @@ def select_port():
     for candidate in range(first,first+8 if separate else 8777):
         address = f"http://{HOST}:{candidate}"
         try:
-            if separate:raise ValueError("Separate instance requires its own backend")
+            if separate or os.environ.get('SAKURA_DESKTOP') == '1':
+                raise ValueError("Desktop windows require their own authenticated backend")
             with opener.open(address + "/api/identity", timeout=0.5) as response:
                 from product import EDITION, INSTALLATION_ID
                 identity=json.load(response)

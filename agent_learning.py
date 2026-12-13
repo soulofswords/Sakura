@@ -9,7 +9,11 @@ class AgentLearning:
     def _read(self):
         try:
             value=json.loads(self.path.read_text(encoding='utf-8'))
-            if isinstance(value,dict) and value.get('version')==1:return value
+            if isinstance(value,dict) and value.get('version')==1:
+                for row in value.get('procedures',[]):
+                    if isinstance(row,dict):
+                        row.setdefault('confidence', min(.9,.3+.1*int(row.get('successes',0) or 0)))
+                return value
         except (OSError,ValueError):pass
         return {'version':1,'enabled':True,'notes':'','profile':'','procedures':[],'seen':[]}
     def _save(self,data):
@@ -27,7 +31,12 @@ class AgentLearning:
     def learn(self,run):
         steps=run.get('steps',[])
         if run.get('status')!='completed' or not 2<=len(steps)<=40:return False
-        if any(s.get('status')!='completed' or (s.get('result') or {}).get('ok') is False or (s.get('result') or {}).get('is_error') for s in steps):return False
+        if any(
+            s.get('status') != 'completed'
+            or not (s.get('result') or {}).get('ok', False)
+            or (s.get('result') or {}).get('is_error', False)
+            for s in steps
+        ):return False
         # Do not persist arguments, document bodies, shell text, URLs, names or credentials.
         tools=[s.get('tool','') for s in steps]
         if any(not re.fullmatch(r'[a-z][a-z0-9_.:-]{0,120}',t) for t in tools):return False
@@ -37,17 +46,17 @@ class AgentLearning:
             d=self._read()
             if not d.get('enabled') or source in d.get('seen',[]):return False
             rows=d.get('procedures',[]);entry=next((x for x in rows if x['id']==fingerprint),None)
-            if entry:entry['successes']+=1;entry['updated_at']=time.time()
+            if entry: entry['successes'] += 1; entry['confidence'] = min(0.9, 0.3 + 0.1 * entry['successes']); entry['updated_at'] = time.time()
             else:
                 if len(rows)>=200:return False
-                rows.append({'id':fingerprint,'category':label,'tools':tools,'successes':1,'updated_at':time.time(),'source':'verified-completed-actions','source_run':source})
+                rows.append({'id':fingerprint,'category':label,'tools':tools,'successes':1,'updated_at':time.time(),'confidence':0.3,'source':'verified-completed-actions','source_run':source})
             d.update(procedures=rows,seen=(d.get('seen',[])+[source])[-500:]);self._save(d)
         return True
     def context(self,goal):
         d=self.status()
         if not d['enabled']:return {}
         matches=[x for x in d['procedures'] if x['category']==category(goal)]
-        matches=sorted(matches,key=lambda x:(x['successes'],x['updated_at']),reverse=True)[:3]
+        matches=sorted(matches,key=lambda x:(x['confidence'],x['successes'],x['updated_at']),reverse=True)[:3]
         return {'user_preferences':d['profile'],'user_notes':d['notes'],'successful_tool_sequences':[{'category':x['category'],'tools':x['tools'],'successful_runs':x['successes']} for x in matches]}
     def delete(self,identifier):
         with self.lock,state_lock(self.path):

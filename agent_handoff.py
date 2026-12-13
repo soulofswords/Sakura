@@ -22,4 +22,4 @@ def start(text,workspace=None):
     root=Path(workspace).expanduser() if workspace else Path.home()
     run=runtime.new_run(goal,str(root))
     return {'reply':'I opened an Agent task for that. Open the Agent panel to plan it and approve each step; nothing has run yet.',
-            'agent_run':run['id'],'audio':None}
+            'agent_run':run['id'],'agent_task':{'id':run['id']},'audio':None}

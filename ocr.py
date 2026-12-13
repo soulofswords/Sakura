@@ -111,6 +111,40 @@ def read_image(path, language=''):
     return read_bytes(target.read_bytes(), target.suffix.casefold(), language, target.name)
 
 
+def lines_with_boxes(data, suffix='.png', language=''):
+    """Text lines with boxes in source-image pixels, in the order the engine reports them.
+
+    Boxes are measured, not inferred, so a caller can cover the original glyphs exactly.
+    """
+    payload, scale = _decoder_payload(data, suffix)
+    result, engine = _run(_recognize, payload, str(language or ''))
+    rows = []
+    for line in result.lines:
+        words = [word for word in line.words if word.text.strip()]
+        if not words:
+            continue
+        left = min(word.bounding_rect.x for word in words)
+        top = min(word.bounding_rect.y for word in words)
+        right = max(word.bounding_rect.x + word.bounding_rect.width for word in words)
+        bottom = max(word.bounding_rect.y + word.bounding_rect.height for word in words)
+        rows.append({'text': line.text,
+                     'box': [int(round(left / scale)), int(round(top / scale)),
+                             int(round((right - left) / scale)), int(round((bottom - top) / scale))]})
+    return {'rows': rows, 'language': engine.recognizer_language.language_tag, 'engine': engine_name()}
+
+
+def supports(language):
+    """True only when this Windows install has an OCR pack for that language tag."""
+    try:
+        from winsdk.windows.globalization import Language
+        from winsdk.windows.media.ocr import OcrEngine
+    except Exception:
+        return False
+    try:
+        return bool(OcrEngine.is_language_supported(Language(str(language or 'en-US'))))
+    except Exception:
+        return False
+
 def _token(value):
     return ''.join(character for character in str(value).casefold() if character.isalnum())
 

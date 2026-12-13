@@ -15,14 +15,12 @@ from config import BASE_DIR
 from agent_connections import secret_get,secret_set
 
 ROOT=BASE_DIR/'agent-integrations'
-REPOS={'playwright':'https://github.com/microsoft/playwright','firecrawl':'https://github.com/firecrawl/firecrawl','nuclei':'https://github.com/projectdiscovery/nuclei'}
+REPOS={'playwright':'https://github.com/microsoft/playwright','nuclei':'https://github.com/projectdiscovery/nuclei'}
 
 def schema(properties,required=()):return {'type':'object','properties':properties,'required':list(required),'additionalProperties':False}
 TOOLS=[
- {'name':'integrations.status','description':'Check installed Playwright, configured Firecrawl and Nuclei. Never claim setup succeeded without this status.','inputSchema':schema({})},
- {'name':'integrations.setup','description':'Install or prepare Playwright, Firecrawl or Nuclei on user request. Downloads are reviewed. Firecrawl requires the user to enter a key in Connections; do not ask for secrets in chat.','inputSchema':schema({'provider':{'type':'string','enum':list(REPOS)}},['provider'])},
- {'name':'firecrawl.scrape','description':'Extract one public website as Markdown through the configured Firecrawl cloud API. Sends the URL to Firecrawl and can consume provider credits.','inputSchema':schema({'url':{'type':'string','maxLength':2000}},['url'])},
- {'name':'firecrawl.search','description':'Search the web through Firecrawl. Sends the query to Firecrawl and can consume provider credits.','inputSchema':schema({'query':{'type':'string','minLength':1,'maxLength':300}},['query'])},
+ {'name':'integrations.status','description':'Check installed Playwright and Nuclei. Never claim setup succeeded without this status.','inputSchema':schema({})},
+ {'name':'integrations.setup','description':'Install Playwright or Nuclei on user request. Downloads are reviewed.','inputSchema':schema({'provider':{'type':'string','enum':list(REPOS)}},['provider'])},
  {'name':'nuclei.scan','description':'Run a bounded signed HTTP-template security scan only against an exact origin the user has authorized in Connections. No arbitrary flags, code templates, fuzzing or out-of-band callbacks.','inputSchema':schema({'url':{'type':'string','maxLength':2000}},['url'])},
  {'name':'mcp.add','description':'Add and discover a user-requested MCP server after review. Stdio starts the executable shown. Never embed credentials in tool arguments; configure secrets in Connections.','inputSchema':schema({'name':{'type':'string','minLength':1,'maxLength':80},'transport':{'type':'string','enum':['http','stdio']},'url':{'type':'string','maxLength':2000},'command':{'type':'string','maxLength':500},'args':{'type':'array','items':{'type':'string','maxLength':2000},'maxItems':30}},['name','transport'])},
 ]
@@ -41,7 +39,6 @@ def status():
         with sync_playwright() as client:browser=browser or Path(client.chromium.executable_path).is_file()
     except Exception:pass
     return {'playwright':{'installed':playwright,'ready':playwright and browser,'repository':REPOS['playwright']},
-        'firecrawl':{'configured':bool(settings.get('firecrawl_key')),'ready':bool(settings.get('firecrawl_key')),'repository':REPOS['firecrawl']},
         'nuclei':{'installed':nuclei_path().is_file(),'ready':nuclei_path().is_file() and bool(settings.get('scan_origins')),'origins':settings.get('scan_origins',[]),'repository':REPOS['nuclei']}}
 
 def origin(url):
@@ -54,11 +51,7 @@ def origin(url):
 
 def configure(payload):
     settings=secret_get('integrations')
-    if payload.get('clear_firecrawl'):settings.pop('firecrawl_key',None)
-    if payload.get('firecrawl_key'):
-        key=payload['firecrawl_key']
-        if not isinstance(key,str) or len(key)>1000 or any(char.isspace() for char in key):raise ValueError('Enter a valid Firecrawl key.')
-        settings['firecrawl_key']=key
+    settings.pop('firecrawl_key',None)
     if 'scan_origins' in payload:
         values=payload['scan_origins']
         if not isinstance(values,list) or len(values)>20:raise ValueError('Authorize up to 20 exact origins.')
@@ -80,7 +73,6 @@ def download(url,limit,redirects=0):
         return bytes(data)
 
 def setup(provider,run_process):
-    if provider=='firecrawl':return {'ok':True,'configured':status()['firecrawl']['configured'],'requires_user_input':'Enter your Firecrawl key in Agent Connections > Web & security tools. No key is requested through chat.'}
     if provider=='playwright':
         if status()['playwright']['ready']:return {'ok':True,'ready':True,'tools':'browser.open, browser.snapshot, browser.click, browser.fill, browser.close'}
         if importlib.util.find_spec('playwright') is None:raise ValueError('Playwright is missing from this Sakura installation. Repair its required dependencies.')
@@ -108,28 +100,10 @@ def setup(provider,run_process):
         finally:temporary.unlink(missing_ok=True)
     return {'ok':True,'installed':True,'version':release['tag_name'],'sha256':expected,'note':'Authorize scan origins in Connections before scanning.'}
 
-def firecrawl(tool,args):
-    key=secret_get('integrations').get('firecrawl_key')
-    if not key:raise ValueError('Firecrawl needs your API key. Enter it in Agent Connections > Web & security tools.')
-    scrape=tool=='firecrawl.scrape'
-    if scrape:
-        from agent_web import _vetted
-        _vetted(args['url'])
-    body={'url':args['url'],'formats':['markdown'],'onlyMainContent':True} if scrape else {'query':args['query'],'limit':5}
-    with requests.post('https://api.firecrawl.dev/v2/'+('scrape' if scrape else 'search'),headers={'Authorization':'Bearer '+key},json=body,timeout=(10,60),allow_redirects=False,stream=True) as response:
-        if response.status_code!=200:raise ValueError('Firecrawl request failed (HTTP '+str(response.status_code)+'). Check the saved key and provider credits.')
-        content=bytearray()
-        for chunk in response.iter_content(65536):
-            content.extend(chunk)
-            if len(content)>1_000_000:raise ValueError('Firecrawl returned too much data.')
-        data=json.loads(content)
-    return {'ok':data.get('success',False),'data':json.dumps(data.get('data',''),ensure_ascii=False)[:30000],'provider':'Firecrawl'}
-
 def execute(tool,args,runtime,cancel_event=None):
     from agent_runtime import run_process
     if tool=='integrations.status':return {'ok':True,**status()}
     if tool=='integrations.setup':return setup(args['provider'],run_process)
-    if tool.startswith('firecrawl.'):return firecrawl(tool,args)
     if tool=='mcp.add':
         config=runtime.connections.save(args)
         from agent_connections import mcp_request

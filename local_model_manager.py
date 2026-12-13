@@ -8,7 +8,8 @@ from html.parser import HTMLParser
 from urllib.parse import quote
 import html
 
-from local_model_setup import MODEL_OPTIONS
+from local_model_setup import MODEL_OPTIONS, ensure_runtime
+import ollama_runtime
 from ollama_runtime import server_for_folder, list_models
 
 
@@ -34,13 +35,33 @@ class ModelManager:
         with self.lock:
             if self.job['running']:
                 raise ValueError('A model download is already running. Wait for it to finish.')
-            url=server_for_folder(folder)
             self.job={'running':True,'model':model,'message':'Starting download…','percent':None,'vision':False}
-            threading.Thread(target=self._pull,args=(url,model),daemon=True,name='SakuraModelDownload').start()
+            threading.Thread(target=self._pull,args=(folder,model),daemon=True,name='SakuraModelDownload').start()
             return dict(self.job)
 
-    def _pull(self,url,model):
+    def _progress(self, message, percent=None):
+        with self.lock:
+            self.job.update(message=message, percent=percent)
+
+    def _download_server(self, folder):
+        if folder:
+            return server_for_folder(folder)
+        self._progress('Starting local Ollama…')
+        if ollama_runtime.ensure_default_server(timeout=90, retry=True):
+            return ollama_runtime.OLLAMA_BASE_URL
+        if not ollama_runtime._bundled_executable():
+            ensure_runtime(report=self._progress)
+            for name in ('blobs', 'manifests'):
+                (ollama_runtime.BASE_DIR / 'llm-models' / name).mkdir(parents=True, exist_ok=True)
+            self._progress('Starting local Ollama…')
+            if ollama_runtime.ensure_default_server(timeout=90, retry=True):
+                return ollama_runtime.OLLAMA_BASE_URL
+        raise RuntimeError('Ollama could not start. Check logs/ollama-local.log, then retry.')
+
+    def _pull(self, folder, model):
         try:
+            url = self._download_server(folder)
+            self._progress('Preparing model download…', 0)
             with requests.post(url+'/api/pull',json={'model':model,'stream':True},stream=True,timeout=(15,180)) as response:
                 response.raise_for_status()
                 success=False
@@ -59,6 +80,9 @@ class ModelManager:
             vision='vision' in response.json().get('capabilities',[])
             with self.lock:
                 self.job.update(vision=vision,message='Downloaded. Vision support verified. Select it and save AI settings to switch.' if vision else 'Downloaded, but vision support was not confirmed. Keep a vision model selected for camera/screen use.',percent=100)
+        except (requests.ConnectionError, requests.Timeout):
+            with self.lock:
+                self.job.update(message='Download failed: The local Ollama server stopped responding. Retry to resume.', error=True)
         except Exception as error:
             with self.lock:self.job.update(message='Download failed: '+str(error),error=True)
         finally:
@@ -161,3 +185,44 @@ def import_gguf(manager,model,paths,folder):
             with manager.lock:manager.job['running']=False
     threading.Thread(target=work,daemon=True,name='SakuraGGUFImport').start()
     return manager.status()
+
+
+def translation_engine(model, configured_status, settings):
+    """Keep the current AI route when it handles images; otherwise reuse an installed local vision model."""
+    if model is None or getattr(model, "tracking_only", False):
+        return None
+    if model.native_camera_model() or configured_status.get("ready"):
+        return model
+
+    from copy import copy
+    from config import OLLAMA_BASE_URL, OLLAMA_VISION_MODEL
+    from ollama_runtime import default_models_store, ensure_default_server, server_for_folder
+
+    chat_folder = settings.get("ollama_models_folder", "")
+    folder = settings.get("translation_ollama_folder") or chat_folder or default_models_store()
+    if chat_folder and folder != chat_folder:
+        # Ollama owns one private server. Keep a custom chat store running.
+        folder = chat_folder
+    if not (Path(folder) / "manifests").is_dir():
+        return None
+    try:
+        endpoint = server_for_folder(folder)
+        if endpoint == OLLAMA_BASE_URL and not ensure_default_server(timeout=10, retry=True):
+            return None
+        installed = requests.get(f"{endpoint}/api/tags", timeout=4)
+        installed.raise_for_status()
+        names = {row.get("name") for row in installed.json().get("models", [])}
+        for name in (settings.get("translation_ollama_model"), OLLAMA_VISION_MODEL, "qwen3-vl:2b-instruct"):
+            if not name or name not in names:
+                continue
+            details = requests.post(f"{endpoint}/api/show", json={"model": name}, timeout=4)
+            if details.ok and "vision" in details.json().get("capabilities", []):
+                selected = copy(model)
+                selected.provider = "ollama"
+                selected.base_url = endpoint
+                selected.model = selected.vision_model = name
+                selected.fallback_enabled = False
+                return selected
+    except (ValueError, OSError, requests.RequestException):
+        return None
+    return None

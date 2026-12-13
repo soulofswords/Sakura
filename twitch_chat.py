@@ -18,6 +18,19 @@ def channel_name(link):
     if not NAME.fullmatch(name):raise ValueError('Choose one Twitch channel.')
     return name
 
+def parse_emotes(tag):
+    # Twitch's emotes tag is "id:start-end,start-end/id:...". Only numeric ids are
+    # kept so they can be placed in the emote CDN URL without injection; the count
+    # of ranges is how many times that emote appears, capped to avoid a flood.
+    ids=[]
+    for part in (tag or '').split('/'):
+        emote,_,ranges=part.partition(':')
+        if not emote.isdigit():continue
+        count=sum(1 for span in ranges.split(',') if '-' in span) or 1
+        ids.extend([emote]*count)
+        if len(ids)>=20:return ids[:20]
+    return ids
+
 def parse_message(line, channel):
     tags={}
     if line.startswith('@'):
@@ -26,7 +39,8 @@ def parse_message(line, channel):
     match=re.fullmatch(r':([a-zA-Z0-9_]+)![^ ]+ PRIVMSG #([a-zA-Z0-9_]+) :(.*)',line)
     if not match or match[2].lower()!=channel:return None
     return {'id':tags.get('id') or hashlib.sha256(line.encode()).hexdigest(),
-            'author':match[1][:80], 'text':match[3][:500], 'timestamp':int(time.time()*1000)}
+            'author':match[1][:80], 'text':match[3][:500], 'emotes':parse_emotes(tags.get('emotes')),
+            'timestamp':int(time.time()*1000)}
 
 class TwitchChat:
     def __init__(self):
@@ -43,7 +57,8 @@ class TwitchChat:
     def connect(self,link,username='',token=''):
         from agent_connections import secret_get,secret_set
         if not isinstance(username,str) or not isinstance(token,str) or len(username)>25 or len(token)>206:raise ValueError('Use a Twitch username and OAuth token, not another input type.')
-        channel=channel_name(link);saved=secret_get('twitch-chat')
+        from twitch_auth import credentials
+        channel=channel_name(link);saved=credentials() if not token else secret_get('twitch-chat')
         username=(username or saved.get('username','')).lower();token=(token or saved.get('token','')).removeprefix('oauth:')
         if not NAME.fullmatch(username) or not re.fullmatch('[A-Za-z0-9]{10,200}',token):raise ValueError('Enter the Twitch account username and its chat:read OAuth token. Do not use your password.')
         import requests
@@ -52,7 +67,7 @@ class TwitchChat:
             data=result.json()
         except (requests.RequestException,ValueError):raise ValueError('Could not verify Twitch authorization. Retry when online.') from None
         if result.status_code!=200 or data.get('login','').lower()!=username or 'chat:read' not in data.get('scopes',[]):raise ValueError('Twitch authorization must match the username and include chat:read.')
-        secret_set('twitch-chat',{'username':username,'token':token})
+        secret_set('twitch-chat',{**(saved if saved.get('token')==token else {}),'username':username,'token':token})
         self.stop()
         with self.lock:generation=self.generation;self.status='Connecting to Twitch…'
         threading.Thread(target=self._read,args=(channel,username,token,generation),daemon=True,name='SakuraTwitch').start()

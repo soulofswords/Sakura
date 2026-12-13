@@ -51,10 +51,11 @@ def execute(runtime,parent,goals,model):
     # silently drain the task slots.
     try:
         with runtime.lock:
-            available=30-sum(1 for r in runtime.runs.values() if r['id'] in runtime.active_runs or r['status'] in ('running','awaiting_approval'))
+            available=30-sum(1 for r in runtime.runs.values() if r['id'] in runtime.active_runs or r['status'] in ('running','awaiting_approval','needs_reconciliation'))
             if available<len(goals):raise ValueError('Finish or cancel open tasks before starting this delegation.')
             for goal in goals:
-                child=runtime.new_run(goal,parent['workspace'],parent.get('auto_continue',True))
+                child=runtime.new_run(goal,parent['workspace'],parent.get('auto_continue',True),
+                                      parent.get('approval_mode'),parent.get('shell_scope','host_allowed'),parent.get('read_only',False))
                 stored=runtime.runs[child['id']];stored.update(parent_id=parent['id'],delegated=True)
                 runtime.active_runs.add(child['id']);children.append(child['id'])
             runtime._save_runs()

@@ -40,14 +40,6 @@ MAX_EMBED_CHARS = 2000
 SEMANTIC_FLOOR = 0.32
 SEMANTIC_MARGIN = 0.15
 LEXICAL_FLOOR = 0.15
-# Two wordings of one fact ("My name is Gaurav." / "My name is now Gaurav.") sit far above an
-# unrelated record and far below an identical one, so this is where a duplicate hides. Above it the
-# new record refreshes the old one instead of adding a second row. Deliberately high because a
-# false positive merges two distinct facts, which is far worse than a false negative leaving a
-# restatement as a second row: measured on this PC, the best unrelated pair scored 0.19 and the
-# weakest genuine near-duplicate 0.56, so anything in between separates them.
-NEAR_DUPLICATE_THRESHOLD = 0.50
-
 # "who cooks in my house" must not look like "I live in Pune with my dog" merely because both say
 # "my" and "in". Word overlap is the signal the gate trusts on its own, so filler is dropped.
 # Filler is not filtered for Devanagari: this embedding model is English-only, so for those
@@ -63,6 +55,46 @@ STOP_WORDS = frozenset("""
     me my of on or our out she so than that the their them then there these they this to us was we
     were what when where which who will with would you your
 """.split())
+
+
+def memory_sources(value):
+    """Bound complete source objects so stored JSON remains readable."""
+    from agent_history import redact_text
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return []
+    if not isinstance(value, list):
+        return []
+    result = []
+    for source in value[:8]:
+        if not isinstance(source, dict):
+            continue
+        clean={key:redact_text(source[key][:limit+512])[:limit] for key,limit in
+               (('title',300),('kind',60),('url',600)) if isinstance(source.get(key),str)}
+        if not clean:
+            continue
+        if len(json.dumps(result + [clean], ensure_ascii=False).encode('utf-8')) > 4000:
+            break
+        result.append(clean)
+    return result
+
+
+def sanitize_memory_record(record):
+    """Use one admission rule for the conversation ledger and vector store."""
+    from agent_history import redact_text
+    if not isinstance(record, dict) or not isinstance(record.get('text'), str):
+        return None
+    text = record['text'].strip()
+    if not text or CREDENTIAL_PROSE.search(text) or redact_text(text) != text:
+        return None
+    return {'text':text[:MAX_TEXT_CHARS],
+            'classification':redact_text(str(record.get('classification') or ''))[:60],
+            'confidence':_number(record.get('confidence')),
+            'sources':memory_sources(record.get('sources')),
+            'method':redact_text(str(record.get('method') or ''))[:200],
+            'observed_at':redact_text(str(record.get('observed_at') or ''))[:60]}
 
 
 def _content_words(text):
@@ -217,7 +249,8 @@ def ollama_embedding_model(base_url=""):
         base_url = base_url or OLLAMA_BASE_URL
     except Exception:
         base_url = base_url or "http://127.0.0.1:11434"
-    names = requests.get(base_url.rstrip("/") + "/api/tags", timeout=(3, 10)).json().get("models", [])
+    names = requests.get(base_url.rstrip("/") + "/api/tags", timeout=(3, 10), allow_redirects=False,
+                         proxies={"http": "", "https": "", "all": ""}).json().get("models", [])
     for item in names:
         model = str(item.get("name", ""))
         if re.search(r"embed|embeddings|e5|bge|nomic|minilm|jina-embeddings", model, re.I):
@@ -270,6 +303,8 @@ class MemoryStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        from memory_recall_index import RecallIndex
+        self._recall_index = RecallIndex()
         with closing(self._connect()) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE IF NOT EXISTS memories"
@@ -288,6 +323,22 @@ class MemoryStore:
             db.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER")
         if "superseded_at" not in existing:
             db.execute("ALTER TABLE memories ADD COLUMN superseded_at REAL")
+        db.execute('CREATE TABLE IF NOT EXISTS retired_memories(memory_id INTEGER PRIMARY KEY,retired_at REAL,reason TEXT)')
+        db.execute('UPDATE memories SET superseded_by=NULL,superseded_at=NULL WHERE superseded_by=id')
+        if db.execute('PRAGMA user_version').fetchone()[0]<2:
+            for row in self._rows(db):
+                clean=sanitize_memory_record(row)
+                if clean is None:
+                    db.execute('UPDATE memories SET key=?,text=?,classification=?,confidence=0,sources=?,method=?,lexical=?,embedding=?,embedder=? WHERE id=?',
+                               ('removed-sensitive-'+str(row['id']),'[Sensitive memory removed]','Unknown','[]','',
+                                json.dumps(lexical_vector('')),b'','lexical',row['id']))
+                    db.execute('INSERT OR REPLACE INTO retired_memories VALUES(?,?,?)',(row['id'],time.time(),'Sensitive memory removed'))
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_entities'").fetchone():
+                        db.execute('DELETE FROM memory_entities WHERE memory_id=?',(row['id'],))
+                else:
+                    db.execute('UPDATE memories SET text=?,sources=?,method=? WHERE id=?',
+                               (clean['text'],json.dumps(clean['sources'],ensure_ascii=False),clean['method'],row['id']))
+            db.execute('PRAGMA user_version=2')
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -306,69 +357,22 @@ class MemoryStore:
     def _key(text):
         return hashlib.sha256(re.sub(r"\s+", " ", str(text).strip().casefold()).encode()).hexdigest()[:32]
 
-    def _near_duplicate(self, db, text, embedder):
-        """The one existing record this wording is a restatement of, if any.
-
-        Two wordings of one fact are not two memories, but they are also not the same sentence, so
-        the exact key misses them. This scores the stored records against the new one and returns
-        the closest row only when it clears the bar measured for this threshold.
-        """
-        rows = db.execute("SELECT id,text,lexical,embedding,embedder FROM memories"
-                          " WHERE superseded_by IS NULL").fetchall()
-        if not rows:
-            return None
-        new_lexical = lexical_vector(_fact(text))
-        best = None
-        for row in rows:
-            stored_lexical = json.loads(row[2])
-            lexical = cosine(new_lexical, stored_lexical)
-            semantic = None
-            if (not isinstance(embedder, _LexicalEmbedder)) and row[3] and row[4] == embedder.name:
-                try:
-                    semantic = cosine(embedder.encode([_fact(text)[:MAX_EMBED_CHARS]])[0],
-                                      json.loads(row[3].decode()))
-                except Exception:
-                    semantic = None
-            score = max([s for s in (lexical, semantic) if s is not None] or [0.0])
-            if best is None or score > best[0]:
-                best = (score, row[0], row[1], lexical, semantic)
-        if best and best[0] >= NEAR_DUPLICATE_THRESHOLD:
-            return {"id": best[1], "text": best[2], "lexical": round(best[3], 4),
-                    "semantic": round(best[4], 4) if best[4] is not None else None,
-                    "score": round(best[0], 4)}
-        return None
-
     def supersede(self, old_id, new_text, record=None):
-        """Mark one stored fact as replaced by a newer wording, without deleting either.
-
-        The old row stays. It is what the app once believed, and it is the evidence a correction is
-        a correction rather than an edit. Retrieval skips superseded rows, so the model never hears
-        a fact that has been walked back.
-        """
-        text = str((record or {}).get("text") or new_text or "").strip()[:MAX_TEXT_CHARS]
-        if not text:
-            return {"ok": False, "error": "A replacement needs something to remember."}
-        if not self._row_ids(old_id):
-            return {"ok": False, "error": "Nothing to supersede was found."}
-        # The replacement is stored first, so the pointer always points at a live row. remember()
-        # may refresh an exact duplicate instead of inserting; either way the target is looked up
-        # afterwards rather than assumed, because the id is what the old row points at.
-        record = dict(record or {})
-        record["text"] = text
-        self.remember(record, merge=False)
-        now = time.time()
+        """Apply an explicit correction in one SQLite write transaction."""
+        record = sanitize_memory_record(dict(record or {}, text=(record or {}).get('text') or new_text or ''))
+        if record is None:
+            return {'ok': False, 'error': 'A replacement needs safe text to remember.'}
         with self.lock, closing(self._connect()) as db, db:
-            newest = db.execute("SELECT id FROM memories WHERE text=? AND superseded_by IS NULL"
-                                " ORDER BY id DESC LIMIT 1", (text,)).fetchone()
-            if not newest:
-                return {"ok": False, "error": "The replacement could not be stored."}
-            db.execute("UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=?",
-                       (newest[0], now, old_id))
-        return {"ok": True, "superseded": old_id, "replaced_with": newest[0], "text": text}
-
-    def _row_ids(self, identifier):
-        with self.lock, closing(self._connect()) as db:
-            return db.execute("SELECT 1 FROM memories WHERE id=?", (identifier,)).fetchone()
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT 1 FROM memories WHERE id=?', (old_id,)).fetchone()
+            if not old:
+                return {'ok': False, 'error': 'Nothing to supersede was found.'}
+            newest, _ = self._store_record(db, record, replacing_id=old_id)
+            if newest is None:
+                return {'ok': False, 'error': 'The replacement could not be stored. Memory storage is full.'}
+            if newest!=old_id:
+                db.execute('UPDATE memories SET superseded_by=?,superseded_at=? WHERE id=?',(newest,time.time(),old_id))
+        return {'ok':True,'superseded':old_id,'replaced_with':newest,'text':record['text']}
 
     def row_id(self, text):
         """The id of one stored row, for pointing a correction at it."""
@@ -378,55 +382,48 @@ class MemoryStore:
         return row[0] if row else None
 
     def remember(self, record, merge=True):
-        """Store one already-trusted record. Returns True when the ledger grew or was refreshed.
+        """Refresh exact wording; distinct statements coexist until explicitly corrected.
 
-        merge=False stores a wording even when it restates an existing row. Corrections take this
-        path: a replacement that is a near-duplicate of what it replaces must still become its own
-        row, because the old row's job is to be the evidence that a correction happened.
+        merge remains accepted for existing callers. Semantic similarity is used for recall.
         """
-        text = str(record.get("text") or "").strip()[:MAX_TEXT_CHARS]
-        if not text:
+        record = sanitize_memory_record(record)
+        if record is None:
             return False
-        from agent_history import redact_text
-        text = redact_text(text)
-        if CREDENTIAL_PROSE.search(text):
-            return False
-        key = self._key(text)
-        now = time.time()
         with self.lock, closing(self._connect()) as db, db:
-            found = db.execute("SELECT id, embedder FROM memories WHERE key=?", (key,)).fetchone()
-            if found and self.path.stat().st_size < MAX_DATABASE_BYTES:
-                db.execute("UPDATE memories SET last_seen=?, hits=hits+1, classification=?, confidence=?,"
-                           " sources=?, method=?, observed_at=? WHERE id=?",
-                           (now, record.get("classification", ""), _number(record.get("confidence")),
-                            json.dumps(record.get("sources") or [])[:4000], str(record.get("method") or "")[:200],
-                            str(record.get("observed_at") or "")[:60], found[0]))
-                return False
-            # A differently worded restatement is not a duplicate of itself, but it is not a second
-            # memory either. It becomes a new row linked to the one it restates, rather than
-            # refreshing that row: a refresh would overwrite its text and provenance, which is
-            # information loss, not tidying. Linking keeps both wordings, both provenances, and
-            # lets retrieval hear the newest one. This is a meaning judgement, so it needs a
-            # meaning model; the lexical fallback is word overlap and cannot tell 'note number 0'
-            # from 'note number 1', where it would link distinct facts.
-            if merge:
-                chosen = embedder()
-                match = self._near_duplicate(db, text, chosen) if not isinstance(chosen, _LexicalEmbedder) else None
-                if match and self.path.stat().st_size < MAX_DATABASE_BYTES:
-                    new_id = self._insert(db, text, record, now, chosen)
-                    db.execute("UPDATE memories SET superseded_by=?, superseded_at=? WHERE id=?",
-                               (new_id, now, match["id"]))
-                    return new_id is not None
-            else:
-                chosen = embedder()
-            self._insert(db, text, record, now, chosen)
-            return True
+            db.execute('BEGIN IMMEDIATE')
+            _,added=self._store_record(db,record)
+            return added
 
-    def _insert(self, db, text, record, now, chosen):
+    def _store_record(self, db, record, replacing_id=None):
+        text = record['text']
+        now = time.time()
+        found=db.execute('SELECT id,superseded_by,id IN (SELECT memory_id FROM retired_memories) FROM memories WHERE key=?',(self._key(text),)).fetchone()
+        if found:
+            if found[1] is not None or found[2]:
+                count=db.execute('SELECT count(*) FROM memories WHERE superseded_by IS NULL AND id NOT IN (SELECT memory_id FROM retired_memories)').fetchone()[0]
+                if count >= MAX_MEMORIES:
+                    needed = count - MAX_MEMORIES + 1
+                    if self._retire_weakest(db, needed, replacing_id) < needed:
+                        return None, False
+            db.execute('UPDATE memories SET text=?,last_seen=?,hits=hits+1,classification=?,confidence=?,'
+                       'sources=?,method=?,observed_at=?,superseded_by=NULL,superseded_at=NULL WHERE id=?',
+                       (text,now,str(record.get('classification') or '')[:60],_number(record.get('confidence')),
+                        json.dumps(record['sources'],ensure_ascii=False),record['method'],
+                        str(record.get('observed_at') or '')[:60],found[0]))
+            db.execute('DELETE FROM retired_memories WHERE memory_id=?',(found[0],))
+            return found[0],False
+        if self.path.stat().st_size >= MAX_DATABASE_BYTES:
+            return None, False
+        identifier=self._insert(db,text,record,now,embedder(),replacing_id)
+        return identifier,identifier is not None
+
+    def _insert(self, db, text, record, now, chosen, replacing_id=None):
         """Insert one wording in the caller's transaction and return its row ID."""
-        count = db.execute("SELECT count(*) FROM memories").fetchone()[0]
+        count = db.execute('SELECT count(*) FROM memories WHERE superseded_by IS NULL AND id NOT IN (SELECT memory_id FROM retired_memories)').fetchone()[0]
         if count >= MAX_MEMORIES:
-            self._retire_weakest(db, count - MAX_MEMORIES + 1)
+            needed = count - MAX_MEMORIES + 1
+            if self._retire_weakest(db, needed, replacing_id) < needed:
+                return None
         lexical = json.dumps(lexical_vector(_fact(text)))
         embedding, name = b"", "lexical"
         if not isinstance(chosen, _LexicalEmbedder):
@@ -438,16 +435,26 @@ class MemoryStore:
         cursor=db.execute("INSERT INTO memories(key,text,classification,confidence,sources,method,observed_at,"
                    "lexical,embedding,embedder,created_at,last_seen,hits) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)",
                    (self._key(text), text, str(record.get("classification") or "")[:60],
-                    _number(record.get("confidence")), json.dumps(record.get("sources") or [])[:4000],
+                    _number(record.get("confidence")), json.dumps(record["sources"],ensure_ascii=False),
                     str(record.get("method") or "")[:200], str(record.get("observed_at") or "")[:60],
                     lexical, embedding, name, now, now))
         return cursor.lastrowid
 
-    def _retire_weakest(self, db, how_many):
-        """Drop the oldest, least-retrieved records first, so practice keeps what matters."""
-        rows = db.execute("SELECT id, created_at, last_seen, hits FROM memories").fetchall()
-        ranked = sorted(rows, key=lambda row: row[3] * 2 + (row[2] or row[1]) / 86400.0)
-        db.executemany("DELETE FROM memories WHERE id=?", [(row[0],) for row in ranked[:max(0, how_many)]])
+    def _retire_weakest(self, db, how_many, replacing_id=None):
+        """Keep explicit corrections live while retiring weaker independent facts."""
+        rows = self._rows(db)
+        replacements = {row['superseded_by'] for row in rows if row['superseded_by'] is not None}
+        retired = {row[0] for row in db.execute('SELECT memory_id FROM retired_memories')}
+        candidates = [row for row in rows if row['superseded_by'] is None and row['id'] not in retired
+                      and (row['id'] not in replacements or row['id'] == replacing_id)]
+        now = time.time()
+        ranked = sorted(candidates, key=lambda row: self._strength(row, now))
+        if len(ranked) < how_many:
+            return 0
+        chosen = ranked[:max(0, how_many)]
+        db.executemany('INSERT OR IGNORE INTO retired_memories VALUES(?,?,?)',
+                       [(row['id'], now, 'Memory capacity') for row in chosen])
+        return len(chosen)
 
     @staticmethod
     def _strength(row, now):
@@ -490,11 +497,9 @@ class MemoryStore:
         if not rows:
             return {"ok": True, "results": [], "method": chosen.name, "count": 0}
         scored = []
-        for row in rows:
-            lexical = cosine(query_lexical, json.loads(row["lexical"]))
-            semantic = None
-            if query_embedding is not None and row["embedding"] and row["embedder"] == chosen.name:
-                semantic = cosine(query_embedding, json.loads(row["embedding"].decode()))
+        with self.lock:
+            lexical_scores, semantic_scores = self._recall_index.scores(rows, query_lexical, query_embedding, chosen.name)
+        for row, lexical, semantic in zip(rows, lexical_scores, semantic_scores):
             scored.append({"row": row, "lexical": lexical, "semantic": semantic,
                            "shares_word": bool(query_tokens and query_tokens & _tokens(_fact(row["text"]))),
                            "strength": self._strength(row, now)})
@@ -520,7 +525,7 @@ class MemoryStore:
         selected = kept[:max(1, int(limit))]
         results = [{"text": item["row"]["text"], "classification": item["row"]["classification"],
                     "confidence": item["row"]["confidence"],
-                    "sources": json.loads(item["row"]["sources"] or "[]"),
+                    "sources": memory_sources(item["row"]["sources"]),
                     "method": item["row"]["method"], "observed_at": item["row"]["observed_at"],
                     "similarity": round(item["semantic"] if item["semantic"] is not None else item["lexical"], 4),
                     "lexical": round(item["lexical"], 4),
@@ -641,7 +646,7 @@ class MemoryStore:
             rows = db.execute("SELECT text,classification,confidence,sources,method,observed_at"
                               " FROM memories"+where+" ORDER BY last_seen DESC LIMIT ?", (int(limit),)).fetchall()
         return [{"text": row[0], "classification": row[1], "confidence": row[2],
-                 "sources": json.loads(row[3] or "[]"), "method": row[4], "observed_at": row[5]}
+                 "sources": memory_sources(row[3]), "method": row[4], "observed_at": row[5]}
                 for row in rows]
 
     def context(self, query, limit=CONTEXT_LIMIT):

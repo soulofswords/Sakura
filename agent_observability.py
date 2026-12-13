@@ -161,9 +161,14 @@ def summarize(runs, window_seconds=900):
         selection = run.get('planner_selection') or {}
         name = (str(selection.get('provider') or 'local') + ' ' + str(selection.get('native_model') or selection.get('model') or '')).strip()
         planners[name] = planners.get(name, 0) + 1
+    # Success is measured over the tasks that actually finished. A task still waiting on an
+    # approval, or paused, is neither a success nor a failure and must not dilute the rate.
+    finished = sum(tasks.get(key, 0) for key in ('completed', 'failed', 'cancelled'))
     return {
         'window_seconds': window_seconds,
-        'tasks': {'total': len(runs), **{'status_' + key: value for key, value in sorted(tasks.items())}},
+        'tasks': {'total': len(runs), 'finished': finished,
+                  'success_rate': _rate(tasks.get('completed', 0), finished),
+                  **{'status_' + key: value for key, value in sorted(tasks.items())}},
         'steps': {'total': len(steps), 'completed': counts.get('completed', 0), 'failed': counts.get('failed', 0),
                   'rejected': counts.get('rejected', 0), 'pending': counts.get('pending', 0),
                   'running': counts.get('running', 0), 'expired': counts.get('expired', 0),

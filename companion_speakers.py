@@ -5,8 +5,8 @@ from starlette.concurrency import run_in_threadpool
 
 def install(app, allowed):
     from agent_runtime import runtime
-    from speaker_profiles import SpeakerProfiles
-    speakers = SpeakerProfiles(runtime.store_path.parent / 'voiceprint')
+    from speaker_profiles import speaker_service
+    speakers = speaker_service(runtime.store_path.parent / 'voiceprint')
 
     def check():
         if not allowed():
@@ -23,6 +23,13 @@ def install(app, allowed):
         if payload.get('consent') is not True:
             raise HTTPException(400, 'Confirm the optional recognition download.')
         return await run_in_threadpool(speakers.install)
+
+    @app.post('/api/companion/speakers/matching')
+    async def matching(payload:dict):
+        check()
+        if set(payload)!={'enabled'} or type(payload.get('enabled')) is not bool:
+            raise HTTPException(400,'Choose whether saved-voice matching is on or off.')
+        return await run_in_threadpool(speakers.set_matching,payload['enabled'])
 
     @app.post('/api/companion/speakers/enroll')
     async def enroll(request: Request, name: str):

@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from collections import deque
 import httpx
-from local_api_security import internal_headers
+from local_api_security import internal_headers, security_response_headers
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse,FileResponse
@@ -48,7 +48,7 @@ class MobileLink:
             and re.fullmatch(r'[0-9a-f]{64}',str(value.get('token_hash','')))}
         self.edition=EDITION;self.frame=None;self.camera=None;self.state={'edition':EDITION};self.lock=threading.RLock();self.server=None;self.attempts={};self.last_contact=0;self.contact_kind='';self.contact_host='';self.own_addresses=set();self._tls=None
         self.pc_port=8766;self.port=(8772 if slot==1 else 8810+slot) if EDITION=='vtuber' else (8771 if slot==1 else 8820+slot);self.code_expires=0;self.thread=None
-        self.model_transfer=None;self.model_package=None;self.transfer_request=None;self.tracking_control=None;self.tracking_sequence=0
+        self.model_transfer=None;self.model_package=None;self.transfer_request=None;self.tracking_control=None;self.tracking_sequence=time.time_ns()//1_000_000
         # The phone can only ever ask for one model at a time, so a batch ticked on the PC
         # waits here and each later request is served without reopening the native picker.
         self.model_queue=[];self.queue_expires=0.0
@@ -62,10 +62,20 @@ class MobileLink:
         self.api.add_api_route('/frame',self.tracking_frame,methods=['POST'])
         self.api.add_api_route('/camera',self.camera_frame,methods=['POST'])
         self.api.add_api_route('/chat',self.chat,methods=['POST'])
+        self.api.add_api_route('/api/chat',self.chat,methods=['POST'])
+        self.api.add_api_route('/api/unity/chat-history',self.chat_history,methods=['GET'])
         self.api.add_api_route('/memory/context',self.memory_context,methods=['GET','POST'])
         self.api.add_api_route('/memory/conversations',self.memory_conversations,methods=['GET','POST'])
+        self.api.add_api_route('/memory/sync',self.conversation_sync,methods=['POST'])
+        self.api.add_api_route('/reader/frame',self.reader_frame,methods=['POST'])
+        self.api.add_api_route('/chat/local',self.local_chat,methods=['POST'])
+        self.api.add_api_route('/speech',self.phone_speech,methods=['POST'])
         self.api.add_api_route('/gemini',self.gemini,methods=['POST'])
+        from mobile_desktop import MobileDesktop
+        self.desktop=MobileDesktop(self)
+        self.desktop.attach(self.api)
         self.api.middleware('http')(self.guard)
+        self.api.middleware('http')(security_response_headers)
 
     def contact(self,kind,host):
         # This PC answering its own probe, or talking to itself, is not proof that a phone
@@ -85,7 +95,9 @@ class MobileLink:
         if request.method in ('POST','PUT','PATCH'):
             try:length=int(request.headers.get('content-length',''))
             except (TypeError,ValueError):return JSONResponse({'error':'A Content-Length header is required.'},411)
-            if length>250000:return JSONResponse({'error':'Request too large'},413)
+            # A screen frame base64s larger than any other phone request, and only that route.
+            limit=6000000 if request.url.path=='/reader/frame' else 250000
+            if length>limit:return JSONResponse({'error':'Request too large'},413)
         elif int(request.headers.get('content-length','0') or 0)>250000:return JSONResponse({'error':'Request too large'},413)
         if request.url.path not in ('/pair','/identity-proof'):
             token=request.headers.get('authorization','').removeprefix('Bearer ')
@@ -93,8 +105,16 @@ class MobileLink:
             with self.lock:device=next((d for d in self.devices.values() if secrets.compare_digest(str(d.get('token_hash','')),digest)),None)
             if device is not None and device.get('expires_at',0)<=time.time():return JSONResponse({'error':'Pairing expired. Pair this phone again.'},401)
             if not token or (token not in self.tokens and device is None):return JSONResponse({'error':'Pair with the PC first.'},401)
+            request.state.phone_identity=digest
             if device is not None:device['last_seen']=time.time()
         if request.url.path not in ('/pair','/identity-proof'):self.contact('request',host)
+        if request.method in ('POST', 'PUT', 'PATCH'):
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeError):
+                return JSONResponse({'error': 'Send a valid JSON object.'}, 400)
+            if not isinstance(body, dict):
+                return JSONResponse({'error': 'Send a JSON object.'}, 400)
         return await call_next(request)
 
     def _load_identity(self):
@@ -259,6 +279,18 @@ class MobileLink:
             removed=self.devices.pop(device_id,None)
             if removed:self.tokens={token for token in self.tokens if hashlib.sha256(token.encode()).hexdigest()!=removed.get('token_hash')}
             self.save_devices()
+        if removed:self.desktop.revoke(removed.get('token_hash'))
+        return self.info()
+
+    def forget_all(self):
+        """Close the phone link and revoke every paired device in one step.
+
+        Used when the owner sees a device they do not recognise: turning the link off
+        alone leaves the stored token valid for the next time it is enabled.
+        """
+        with self.lock:
+            self.devices.clear();self.tokens.clear();self.save_devices()
+        self.stop()
         return self.info()
 
     def new_pairing_code(self):
@@ -267,7 +299,9 @@ class MobileLink:
         return self.info()
 
     def stop(self):
-        self.enabled=False;self.tokens.clear();self.code='';self.frame=None;self.camera=None;self.commands.clear();self.transfer_request=None;self.model_queue=[]
+        self.enabled=False
+        self.desktop.revoke()
+        self.tokens.clear();self.code='';self.frame=None;self.camera=None;self.commands.clear();self.transfer_request=None;self.model_queue=[]
         self.stop_beacon()
         if self.server:self.server.should_exit=True
 
@@ -301,6 +335,24 @@ class MobileLink:
         return {'token':token,'id':self.pc_id,'name':self.pc_name,'edition':self.state.get('edition','companion'),
             'fingerprint':self.tls['fingerprint']}
 
+    async def reader_frame(self,request:Request):
+        """A screen frame from the phone: this PC reads it and answers with English boxes.
+
+        The phone never runs an OCR engine and the frame is never written to either disk;
+        the same reader, grouping and cache that drive the desktop overlay answer here.
+        """
+        body=await request.json()
+        image=str(body.get('image') or '')
+        if not image:return JSONResponse({'error':'That frame was empty.'},400)
+        payload={'image':image,'language':str(body.get('language') or '')[:16]}
+        try:
+            async with httpx.AsyncClient(timeout=45) as client:
+                response=await client.post(f'http://127.0.0.1:{self.pc_port}/api/reader/live/frame',
+                    json=payload,headers=internal_headers())
+                return JSONResponse(response.json(),response.status_code)
+        except (httpx.HTTPError,ValueError):
+            return JSONResponse({'error':'Screen reading is unavailable. Retry when Sakura is ready.'},503)
+
     async def device_tools(self,request:Request):
         body=await request.json()
         if body.get('action') not in ('system.status','audio.volume','clipboard.read','clipboard.write'):
@@ -328,9 +380,13 @@ class MobileLink:
         from config import BASE_DIR
         from hotkey_deck import read
         deck=read(BASE_DIR)
+        with self.lock:
+            control=self.tracking_control
+            if control and control['expires']<=time.time():
+                control=None
         return {**self.state,'hotkey_deck':[{'id':s['id'],'label':s['label'],'kind':s['kind']} for s in deck['slots']], 'pc_id':self.pc_id,'name':self.pc_name,'model_transfer':self.model_transfer,'transfer_request':self.transfer_request,
             'model_queue':len(self.model_queue),
-            'tracking_control':self.tracking_control,'fingerprint':self.tls['fingerprint']}
+            'tracking_control':control,'desktop_control_available':platform.system()=='Windows','fingerprint':self.tls['fingerprint']}
 
     def transfer_result(self,identifier,status,error=''):
         if status not in ('preparing','cancelled','failed'):raise ValueError('Invalid transfer status.')
@@ -375,13 +431,28 @@ class MobileLink:
         if old:old.unlink(missing_ok=True)
         return metadata
 
-    def stage_model(self,url):
+    def stage_model(self,url,request_id=None):
         if not self.enabled:raise ValueError('Enable Connect to Phone and pair your phone first.')
         from config import MODELS_DIR,BASE_DIR
         from mobile_models import bundle_model
-        metadata,path=bundle_model(url,MODELS_DIR,BASE_DIR/'mobile-transfer-cache')
+        if request_id:
+            with self.lock:
+                if not self.transfer_request or self.transfer_request.get('id')!=request_id or self.transfer_request.get('status') not in ('waiting','preparing'):
+                    raise ValueError('This model request has expired.')
+            self.transfer_result(request_id,'preparing')
+        try:
+            metadata,path=bundle_model(url,MODELS_DIR,BASE_DIR/'mobile-transfer-cache')
+        except Exception as error:
+            if request_id:
+                try:self.transfer_result(request_id,'failed',str(error))
+                except ValueError:pass
+            raise
         with self.lock:
+            if request_id and (not self.transfer_request or self.transfer_request.get('id')!=request_id or self.transfer_request.get('status')!='preparing'):
+                path.unlink(missing_ok=True)
+                raise ValueError('This model request has expired.')
             old=self.model_package;self.model_transfer=metadata;self.model_package=path
+            if request_id:self.transfer_request.update(status='ready',model=metadata,error='')
         if old:old.unlink(missing_ok=True)
         return metadata
 
@@ -460,6 +531,7 @@ class MobileLink:
 
     async def tracking_frame(self,request:Request):
         data=await request.json();face=data.get('face',{})
+        if not isinstance(face,dict):return JSONResponse({'error':'Invalid face pose'},400)
         matrix=face.get('matrix')
         import math
         if matrix is not None and (not isinstance(matrix,list) or len(matrix)!=16 or not all(isinstance(v,(int,float)) and math.isfinite(v) for v in matrix)):
@@ -531,12 +603,81 @@ class MobileLink:
         if self.edition=='vtuber' or self.state.get('edition')=='vtuber':return JSONResponse({'error':'Open Sakura Companion on the PC for chat.'},409)
         body=await request.json();text=str(body.get('text','')).strip()[:4000]
         if not text:return JSONResponse({'error':'Enter a message'},400)
-        async with httpx.AsyncClient(timeout=120) as client:
-            response=await client.post(f'http://127.0.0.1:{self.pc_port}/api/chat',json={'text':text,'defer_audio':True,'phone':True},headers=internal_headers())
-            if not response.is_success:return JSONResponse({'error':'PC companion could not reply. Check its AI settings.'},response.status_code)
+        payload={'text':text,'defer_audio':True,'phone':True,'_phone_identity':request.state.phone_identity}
+        if 'camera_image' in body:
+            image=body['camera_image']
+            import base64, binascii
+            try:
+                if not isinstance(image,str) or not 4<=len(image)<=220000:raise ValueError()
+                if not base64.b64decode(image,validate=True).startswith(b'\xff\xd8\xff'):raise ValueError()
+            except (ValueError,binascii.Error):
+                return JSONResponse({'error':'Take a fresh phone camera image first.'},400)
+            from llm import camera_context_turns
+            payload.update(camera_image=image,camera_question=True,
+                           camera_context=camera_context_turns(body.get('camera_context')))
+        async with httpx.AsyncClient(timeout=110) as client:
+            response=await client.post(f'http://127.0.0.1:{self.pc_port}/api/chat',json=payload,headers=internal_headers())
+            if not response.is_success:
+                try:error=response.json().get('error')
+                except (ValueError,AttributeError):error=None
+                return JSONResponse({'error':error or 'PC Companion could not reply. Check its AI settings.'},response.status_code)
             reply=response.json().get('reply','')
             with self.lock:self.commands.append({'type':'phone-reply','text':reply})
             return {'reply':reply}
+
+    async def chat_history(self,request:Request):
+        if self.edition=='vtuber' or self.state.get('edition')=='vtuber':return JSONResponse({'error':'Open Sakura Companion on the PC for chat.'},409)
+        try:limit=max(1,min(int(request.query_params.get('limit',20)),40))
+        except (TypeError,ValueError):return JSONResponse({'error':'Use a chat history limit between 1 and 40.'},400)
+        try:
+            async with httpx.AsyncClient(timeout=30,trust_env=False) as client:
+                response=await client.get(f'http://127.0.0.1:{self.pc_port}/api/unity/chat-history?limit={limit}',headers=internal_headers())
+            if not response.is_success:return JSONResponse({'error':'PC conversation history is unavailable.'},response.status_code)
+            return response.json()
+        except (httpx.HTTPError,ValueError):return JSONResponse({'error':'PC conversation history is unavailable. Keep Sakura open and retry.'},503)
+
+    async def phone_feature(self,request:Request,path):
+        if self.edition=='vtuber' or self.state.get('edition')=='vtuber':return JSONResponse({'error':'Open Sakura Companion on the PC.'},409)
+        try:
+            raw=bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw)>200000:return JSONResponse({'error':'Phone request exceeds 200 KB.'},413)
+            body=json.loads(raw)
+            if not isinstance(body,dict):raise ValueError()
+            if path=='conversation-sync':body={'device':request.state.phone_identity,'messages':body.get('messages')}
+            async with httpx.AsyncClient(timeout=150,trust_env=False) as client:
+                response=await client.post(f'http://127.0.0.1:{self.pc_port}/api/features/{path}',json=body,headers=internal_headers())
+            data=response.json()
+            if not response.is_success:return JSONResponse({'error':str(data.get('detail') or data.get('error') or 'PC request failed.')[:400]},response.status_code)
+            return data
+        except (ValueError,httpx.HTTPError):return JSONResponse({'error':'The PC could not complete this request. Check its local AI and phone-sharing settings.'},503)
+
+    async def local_chat(self,request:Request):
+        return await self.phone_feature(request,'phone-local-chat')
+
+    async def phone_speech(self,request:Request):
+        from personal_features import features
+        if self.edition=='vtuber' or self.state.get('edition')=='vtuber' or features().guest():return JSONResponse({'error':'Open owner Companion mode for PC speech.'},409)
+        try:
+            body=await request.json();text=body.get('text') if isinstance(body,dict) else None
+            if not isinstance(text,str) or not 1<=len(text)<=4000:return JSONResponse({'error':'Send speech text within 4,000 characters.'},400)
+            from spoken_text import strip_speech_decoration,clean_performance_markup
+            text=strip_speech_decoration(clean_performance_markup(text))
+            async with httpx.AsyncClient(timeout=150,trust_env=False) as client:
+                response=await client.post(f'http://127.0.0.1:{self.pc_port}/api/tts/speak',json={'text':text},headers=internal_headers())
+            if not response.is_success:return JSONResponse({'error':'PC speech is unavailable. Check its selected voice.'},503)
+            audio=response.json().get('audio','')
+            if not isinstance(audio,str) or not re.fullmatch(r'/audio/[A-Za-z0-9_.-]+\.(?:wav|mp3|ogg)',audio):raise ValueError('Invalid speech file.')
+            from config import AUDIO_DIR
+            file=(AUDIO_DIR/audio.rsplit('/',1)[-1]).resolve()
+            if file.parent!=AUDIO_DIR.resolve() or not file.is_file() or file.stat().st_size>20_000_000:raise ValueError('Speech file unavailable or too large.')
+            import base64
+            return {'audio_base64':base64.b64encode(file.read_bytes()).decode('ascii'),'extension':file.suffix[1:]}
+        except (ValueError,OSError,httpx.HTTPError):return JSONResponse({'error':'PC speech could not be generated. Check the PC voice settings.'},503)
+
+    async def conversation_sync(self,request:Request):
+        return await self.phone_feature(request,'conversation-sync')
 
     async def memory_context(self,request:Request):
         from personal_features import features,export_context,import_context
@@ -584,7 +725,10 @@ class MobileLink:
             self.state=state;commands=list(self.commands);self.commands.clear();frame=self.frame;self.frame=None
             camera=self.camera;self.camera=None
             connected=self.enabled and any(time.time()-device.get('last_seen',0)<15 for device in self.devices.values())
-        if camera and time.time()-camera['timestamp']>4:camera=None
-        return {'enabled':self.enabled,'connected':connected,'commands':commands,'frame':frame,'camera':camera}
+        desktop_active=self.desktop.active()
+        now=time.time()
+        if camera and now-camera['timestamp']>4:camera=None
+        if frame and now*1000-frame['timestamp']>600:frame=None
+        return {'enabled':self.enabled,'connected':connected,'commands':commands,'frame':frame,'camera':camera,'desktop_active':desktop_active}
 
 link=MobileLink()

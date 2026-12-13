@@ -185,6 +185,21 @@ class DesktopApi:
                 return
             win.destroy()
 
+    def quit_for_vram_pressure(self, adapter_name=''):
+        """Fresh native measurements must confirm the renderer has no headroom."""
+        if EDITION=='vtuber' or getattr(app.state,'tracking_only',False) or get_settings().get('game_vram_auto_close_enabled',True) is not True:
+            return {'ok':False,'error':'Game VRAM auto-close is disabled in this mode.'}
+        from game_vram_guard import critical_adapter
+        state=self.game_status()
+        if not state.get('detected') or not critical_adapter(state.get('gpus'),adapter_name):
+            return {'ok':False,'error':'VRAM pressure cleared. Sakura will stay open.'}
+        win=self.holder.get('window')
+        if not win:return {'ok':False,'error':'No desktop window is available.'}
+        if self.holder.get('wake'):self.holder['wake'].stop()
+        self.holder['force_quit']=True
+        self.end_chat_session();win.destroy()
+        return {'ok':True}
+
     def open_pmx_editor(self, model_path):
         from pmx_editor import open_model, find_editor, model_file
         model_file(model_path)
@@ -211,6 +226,17 @@ class DesktopApi:
         """Read a reference from an owned PMX Editor, without editing source art."""
         from pmx_appearance_reference import capture_reference
         return capture_reference(model_path, direction, get_settings().get('pmx_editor_path'))
+
+    def open_media_folder(self, kind):
+        from config import BASE_DIR
+        folder = BASE_DIR / ('recordings' if kind == 'recordings' else 'screenshots')
+        folder.mkdir(exist_ok=True)
+        if sys.platform == 'win32':
+            os.startfile(str(folder))
+        else:
+            import subprocess
+            subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(folder)])
+        return {'ok': True}
 
     def platform_capabilities(self):
         return {'platform': sys.platform, 'pmx_editor': sys.platform == 'win32','mmd':sys.platform=='win32'}
@@ -513,7 +539,7 @@ class DesktopApi:
 
     def game_status(self):
         from game_detection import game_session
-        result = game_session(getattr(self, '_tracked_game', None))
+        result = game_session(getattr(self, '_tracked_game', None) or getattr(app.state,'startup_game',None))
         self._tracked_game = result if result['detected'] else None
         # Game Mode uses the same live adapter counters as PC status to avoid
         # switching providers based on utilization guesses or stale readings.
@@ -571,11 +597,10 @@ _backend_watch_stop = threading.Event()
 def backend_answers(timeout=1.5):
     """True only when this installation's own backend answers on the port we chose."""
     import json
-    from urllib.request import build_opener, ProxyHandler
+    from local_api_security import open_backend_identity
     from product import INSTALLATION_ID
     try:
-        opener = build_opener(ProxyHandler({}))
-        with opener.open(f'http://{gui_server.HOST}:{gui_server.port}/api/identity', timeout=timeout) as response:
+        with open_backend_identity(timeout) as response:
             identity = json.load(response)
     except Exception:
         return False
@@ -716,7 +741,7 @@ def main():
     webview.settings['DRAG_REGION_DIRECT_TARGET_ONLY'] = True
     window = webview.create_window(
         title=APP_DISPLAY_NAME,
-        url=page_url,
+        html='<html><body></body></html>',
         width=window_width,
         height=window_height,
         frameless=True,
@@ -764,6 +789,8 @@ def main():
         native.setWindowTitle(APP_DISPLAY_NAME)
         native.setWindowIcon(QIcon(str(APP_ICON_PATH)))
         profile = native.webview.page().profile()
+        from local_api_security import install_desktop_access
+        holder['desktop_access'] = install_desktop_access(profile, page_url)
         profile.setCachePath(str(PROFILE_DIR / 'http-cache'))
         if INSTANCE_INDEX>1:profile.setPersistentStoragePath(str(PROFILE_DIR/'browser-storage'))
         if sys.platform == 'win32':
@@ -1022,6 +1049,9 @@ def main():
                 def update_tray():
                     state=holder['wake'].state();tray.setToolTip('Sakura · '+state['status'][:110]);stop_action.setEnabled(state['enabled'])
                 tray_timer=QTimer(native);tray_timer.setInterval(2000);tray_timer.timeout.connect(update_tray);tray_timer.start();holder['tray_timer']=tray_timer
+        # The first real navigation must wait until native authentication is installed.
+        from PySide6.QtCore import QUrl
+        native.webview.setUrl(QUrl(page_url))
         print('  Native window controls ready.', flush=True)
 
     # before_show runs synchronously on Qt's UI thread.
@@ -1034,6 +1064,7 @@ def main():
 
     def keep_wake_in_tray():
         api.end_chat_session()
+        if holder.get('force_quit'):return
         if holder.get('tray_available') and holder['wake'].state()['enabled']:
             holder['resize_bridge'].hide_request.emit()
             return False
@@ -1120,6 +1151,26 @@ def main():
         queued_message = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(queued_message), None, 0, 0, 0)
         from companion_hotkey import parse_hotkey, DEFAULT_HOTKEY
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterWindowMessageW.restype = wintypes.UINT
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        unity_hotkey = user32.RegisterWindowMessageW('SoulOfSwords.Sakura.ToggleTransparency')
+
+        def forward_to_unity():
+            # Python owns the global chord; route it to the active Sakura player.
+            foreground = user32.GetForegroundWindow()
+            if not foreground or not unity_hotkey:
+                return False
+            name = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(foreground, name, len(name))
+            if name.value != 'UnityWndClass':
+                return False
+            user32.GetWindowTextW(foreground, name, len(name))
+            return name.value in ('Sakura Companion', 'Sakura VTuber') and bool(
+                user32.PostMessageW(foreground, unity_hotkey, 0, 0))
         holder['hotkey_update_lock'] = threading.Lock()
         holder['hotkey_thread_id'] = kernel.GetCurrentThreadId()
         active_id = 1
@@ -1149,6 +1200,8 @@ def main():
                     request['result'] = result
                     request['done'].set()
                 elif message.message == 0x0312:
+                    if active == DEFAULT_HOTKEY and forward_to_unity():
+                        continue
                     try: window.evaluate_js('window.toggleCompanionView?.()')
                     except Exception: break
         finally:

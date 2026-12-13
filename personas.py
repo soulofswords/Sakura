@@ -45,6 +45,11 @@ class Personas:
     def _save(self,data):
         atomic_text(self.path,json.dumps(data,ensure_ascii=False,sort_keys=True))
 
+    def group_cards(self):
+        """Return a snapshot of imported persona sheets for the group chat cast."""
+        with self.lock:
+            return self._items()
+
     def _items(self):
         return self._read()['items']
 

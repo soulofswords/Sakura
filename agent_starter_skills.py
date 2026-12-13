@@ -21,8 +21,8 @@ PACK = {
      'Check the connected provider and capabilities before offering a call, number purchase or SMS. Clarify destination, content, timing, timezone and any charges. Preview the exact message or call script and obtain approval before sending, calling, buying a number or changing billing. Identify Sakura as an assistant in automated calls. For a recurring morning briefing, use an exact approved workflow and notify only through the configured channel. Never invent a phone number, provider connection or call result.'),
  'unbroker': ('Unbroker · Data-broker opt-outs', 'Browser automation and explicit approval to submit the user’s personal information; email access only if verification is required.',
      'Work only on the user’s own data or data they are authorized to manage. Research current official broker opt-out pages and record their URLs and requirements; do not assume a fixed list of 22 sites is still accurate. Identify matching records conservatively and ask before supplying identifiers. Preview each opt-out form, submitted personal fields and verification requirement. Obtain approval before submission; never pay or create accounts automatically. Maintain a local status checklist distinguishing requested, awaiting verification and confirmed removal, and do not promise permanent erasure.'),
- 'computer-use': ('Computer Use · Desktop tasks', 'An authorized desktop automation MCP or OS automation tool. Background operation depends on that provider.',
-     'Inspect the desktop automation provider’s supported actions and the target application. Prefer background accessibility or app APIs when available. If the provider requires foreground mouse/keyboard interaction, tell the user and obtain permission before taking control; never claim an isolated desktop that does not exist. Observe before clicking, recheck the screen after changes, and stop on unexpected dialogs. Ask for approval before external messages, file edits, account changes, installs or destructive actions. Do not capture passwords or unrelated private windows.'),
+ 'computer-use': ('Computer Use · See the screen and act on it', 'The computer.windows, computer.screenshot, computer.focus, computer.click, computer.type, computer.key and computer.scroll tools, plus files.analyze to read a capture. Windows synthesises input; macOS captures the screen only.',
+     'Work in small observe-then-act loops. Start with computer.windows and computer.focus on the exact app the user named, then computer.screenshot; read the PNG with files.analyze and name what is actually visible instead of assuming a layout. Take coordinates from that capture, since they are screen pixels. Click once, then screenshot again before clicking anything else, so a dialog you did not expect is seen and the loop stops. Use computer.type only for plain text the user dictated and computer.key for Enter, Tab and shortcuts. Never type a password, token or card number, never approve a payment, publish, send, delete or install without the user’s explicit yes for that exact action, and stop if the screen shows an unexpected login, CAPTCHA, warning or another person’s private data. A capture includes everything visible in that window, so say so when it may hold private content. Report what the screen showed after the last action instead of what the app was supposed to do.'),
  'popular-web-designs': ('Popular Web Designs · UI creation', 'Approved workspace file/shell tools; browser preview for visual verification.',
      'Inspect the current project framework, design tokens and components before editing. Ask for a reference style or choose a restrained layout suited to the product. Apply useful patterns such as clear typography, spacing, accessible contrast, responsive grids and visible interaction states inspired by polished products, without copying brand assets or claiming official Stripe/Vercel/Linear packages. Reuse project components, preview important screen sizes, check keyboard access and wire real data/actions. Request approval before changing files and report what was visually verified.'),
  'blocked-page-recovery': ('Blocked Page Recovery · Research fallback', 'Web search/fetch or browser tools; optional public archive API.',
@@ -69,10 +69,19 @@ PACK.update({
 })
 
 
+REFRESH={'computer-use'}
+
+
 def install(skills):
     existing={item['name'] for item in skills.list()}
     added=[]
     for name,(title,requirements,procedure) in PACK.items():
+        if name in existing and name in REFRESH:
+            # A starter skill whose procedure names tools that changed gains the current text;
+            # everything the owner edited in the others is left exactly as it is.
+            skills.update(name, COMMON + '\n\n' + procedure)
+            added.append(name)
+            continue
         if name not in existing:
             if len(existing)+len(added)>=50:break
             skills.save(name, COMMON + '\n\n' + procedure)
@@ -93,4 +102,5 @@ def learn_completed(skills, run, name):
     tools=[step.get('tool','') for step in steps]
     if any(not isinstance(tool,str) or not tool or len(tool)>160 for tool in tools):raise ValueError('The completed task contains an invalid tool name.')
     text=COMMON+'\n\nA successful task used these tools in order: '+', '.join(tools)+'. Read the new goal and workspace first. Infer fresh arguments from current inputs rather than reusing old private data. Validate each tool schema and result before proceeding, and stop on failure. Previous approvals do not apply to this new task.'
+    if any(x['name']==name for x in skills.list()):return skills.update(name,text)
     return skills.save(name,text)

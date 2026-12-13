@@ -20,6 +20,7 @@ _url = None
 _default_job = None
 _default_worker = None
 _default_attempted = False
+PRIVATE_STARTUP_TIMEOUT = 60
 
 
 def validate_folder(folder):
@@ -40,10 +41,10 @@ def build_ollama_env(base_env, vendor='cpu', vulkan_runner_present=False):
     The bundled runtime ships CUDA runners (NVIDIA) plus an experimental
     Vulkan runner that accelerates AMD Radeon and Intel Arc GPUs. Without
     a vendor flag an AMD machine would silently fall back to CPU, so
-    Vulkan is enabled for every non-NVIDIA vendor when the runner exists.
+    Enable Vulkan when AMD or Intel graphics are detected and the runner exists.
     """
     environment = base_env.copy()
-    if vendor not in ('nvidia', 'apple') and vulkan_runner_present:
+    if vendor in ('amd', 'intel') and vulkan_runner_present:
         environment['OLLAMA_VULKAN'] = '1'
     return environment
 
@@ -71,7 +72,7 @@ def _bundled_executable():
         return None
     bundled = BASE_DIR / 'ollama-runtime' / 'ollama.exe'
     if bundled.is_file():
-        return str(bundled)
+        return str(bundled.resolve())
     found = shutil.which('ollama')
     if found:
         return found
@@ -85,7 +86,7 @@ def default_models_store():
     default OLLAMA_MODELS location."""
     local = BASE_DIR / 'llm-models'
     if (local / 'blobs').is_dir() and (local / 'manifests').is_dir():
-        return str(local)
+        return str(local.resolve())
     return str(Path(os.environ.get('OLLAMA_MODELS',
         str(Path.home() / '.ollama' / 'models'))).expanduser().resolve())
 
@@ -143,40 +144,29 @@ def _wait_ready(worker, url, deadline):
     return False
 
 
-def ensure_default_server(timeout=25):
-    """Start the bundled Ollama on the default port if nothing serves it.
-
-    A fresh computer has no Ollama service, so the app starts its own
-    bundled server against Sakura's local model store — with the Vulkan
-    runner on AMD and Intel GPUs. Attempts once per process (a later
-    release_default_server allows a retry) and never raises: a machine
-    without a usable runtime stays 'offline', which the UI handles.
-    """
-    global _default_attempted
+def ensure_default_server(timeout=25, *, retry=False):
+    """Return True when the default Ollama endpoint is ready."""
+    global _default_attempted, _default_job, _default_worker
     with _lock:
-        if _default_attempted:
+        if _ollama_alive(OLLAMA_BASE_URL):
+            return True
+        if _default_attempted and not retry:
             return False
         _default_attempted = True
-    if _ollama_alive(OLLAMA_BASE_URL):
-        return True  # a system Ollama or an earlier start is already up
-    executable = _bundled_executable()
-    if not executable:
-        return False
-    try:
-        environment = gpu_env()
-        # Pin the child to the probed address: an inherited OLLAMA_HOST
-        # (e.g. left over on a private port) would make it listen where we
-        # never check.
-        environment.update(OLLAMA_HOST=OLLAMA_BASE_URL.split('//', 1)[-1],
-                           OLLAMA_MODELS=default_models_store(),
-                           OLLAMA_NUM_PARALLEL='1', OLLAMA_MAX_LOADED_MODELS='1')
-        job, worker = _spawn_serve(executable, environment, BASE_DIR / 'logs' / 'ollama-local.log')
-        globals()['_default_job'], globals()['_default_worker'] = job, worker
-        if not _wait_ready(worker, OLLAMA_BASE_URL, time.monotonic() + timeout):
-            _stop_default()
+        executable = _bundled_executable()
+        if not executable:
             return False
-        return True
-    except Exception:
+        try:
+            _stop_default()
+            environment = gpu_env()
+            environment.update(OLLAMA_HOST=OLLAMA_BASE_URL.split('//', 1)[-1],
+                               OLLAMA_MODELS=default_models_store(),
+                               OLLAMA_NUM_PARALLEL='1', OLLAMA_MAX_LOADED_MODELS='1')
+            _default_job, _default_worker = _spawn_serve(executable, environment, BASE_DIR / 'logs' / 'ollama-local.log')
+            if _wait_ready(_default_worker, OLLAMA_BASE_URL, time.monotonic() + timeout):
+                return True
+        except Exception:
+            pass
         _stop_default()
         return False
 
@@ -265,7 +255,8 @@ def server_for_folder(folder):
             _stop_private()
             raise
         _folder, _url = folder, f'http://127.0.0.1:{port}'
-        if not _wait_ready(_worker, _url, time.monotonic() + 20):
+        # The server can bind before the GPU probe and model store are ready.
+        if not _wait_ready(_worker, _url, time.monotonic() + PRIVATE_STARTUP_TIMEOUT):
             _stop_private()
             raise ValueError('Ollama did not become ready. Check logs/ollama-local.log.')
         return _url

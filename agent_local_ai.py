@@ -45,7 +45,7 @@ class LocalAI:
         return {'devices':rows[:16],'message':'Select devices independently from the RVC worker. VRAM is not pooled across engines.'}
 
     def __init__(self,root=None):
-        self.root=Path(root or BASE_DIR/'desktop-profile'/'agent-local-ai');self.lock=threading.RLock();self.generation_lock=threading.Lock()
+        self.root=Path(root or BASE_DIR/'desktop-profile'/'agent-local-ai').resolve();self.lock=threading.RLock();self.generation_lock=threading.Lock()
         self.worker=None;self.owner=None;self.port=None;self.key='';self.loaded=None;self.selection_lock=threading.RLock()
         self.job={'running':False,'message':'Ready','percent':None};self.job_thread=None
         try:self.models=json.loads((self.root/'models.json').read_text(encoding='utf-8'))
@@ -284,16 +284,16 @@ class LocalAI:
                 self.worker=None;self.owner=None;self.loaded=None;self.loaded_projector=None;self.port=None;self.key='';self.loaded_backend=None
         finally:self.generation_lock.release()
 
-    def request_model(self,identifier,messages,structured=False,planning=False):
+    def request_model(self,identifier,messages,structured=False,planning=False,max_tokens=None,temperature=None,spoken=False):
         # One shared worker; serialize lazy model selection with generation.
         with self.selection_lock:
             if self.loaded!=identifier or not self.worker or self.worker.poll() is not None:
                 self.load(identifier,context=8192,gpu_layers=999,backend='auto')
                 self.job_thread.join(905)
                 if self.loaded!=identifier:raise ValueError(self.job.get('message','Could not load the selected model.'))
-            return self._request_raw(messages,structured=structured,planning=planning)
+            return self._request_raw(messages,structured=structured,planning=planning,max_tokens=max_tokens,temperature=temperature,spoken=spoken)
 
-    def _request_raw(self,messages,structured=False,planning=False):
+    def _request_raw(self,messages,structured=False,planning=False,max_tokens=None,temperature=None,spoken=False):
         if not isinstance(messages,list) or not 1<=len(messages)<=50:raise ValueError('Provide between 1 and 50 chat messages.')
         if len(json.dumps(messages))>8_000_000:raise ValueError('Chat input is too large.')
         for row in messages:
@@ -329,6 +329,8 @@ class LocalAI:
                 systems=[m['content'] for m in messages if m['role']=='system']
                 messages=([{'role':'system','content':'\n\n'.join(systems)}] if systems else [])+[m for m in messages if m['role']!='system']
             payload={'model':identifier,'messages':messages,'stream':False,'max_tokens':1024 if planning else 2048,'temperature':.2 if planning else .7}
+            if max_tokens is not None:payload['max_tokens']=max_tokens
+            if temperature is not None:payload['temperature']=temperature
             if getattr(self,'loaded_engine','llama.cpp')=='colibri':payload.update(enable_thinking=False,reasoning_effort='low')
             elif structured:payload['response_format']={'type':'json_object'}
             r=requests.post(f'http://127.0.0.1:{port}/v1/chat/completions',headers={'Authorization':'Bearer '+key},json=payload,timeout=(5,240),allow_redirects=False)
@@ -341,7 +343,12 @@ class LocalAI:
             data=r.json()
             from agent_usage import record_usage
             record_usage('sakura-native',identifier,messages,data)
-            return data['choices'][0]['message']['content']
+            content=data['choices'][0]['message']['content']
+            if spoken and data['choices'][0].get('finish_reason')=='length':
+                from spoken_text import finish_limited_reply
+                content=finish_limited_reply(content)
+                if not content:raise ValueError('The local model reached its output limit before a complete sentence.')
+            return content
         finally:self.generation_lock.release()
 
 local_ai=LocalAI()

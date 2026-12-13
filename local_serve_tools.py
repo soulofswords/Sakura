@@ -166,12 +166,12 @@ def serve_log(workspace, name):
 
 def start_detached(command, cwd, log_path):
     """Launch one local command so it outlives the step that reviewed it."""
-    from agent_runtime import powershell
+    from agent_runtime import powershell, child_env
     runner = powershell()
     with Path(log_path).open('ab') as handle:
         process = subprocess.Popen([str(runner), '-NoProfile', '-NonInteractive', '-Command', command],
                                    cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=handle, stderr=handle,
-                                   shell=False,
+                                   shell=False, env=child_env(),
                                    creationflags=(subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
                                                  if os.name == 'nt' else 0,
                                    start_new_session=os.name != 'nt')

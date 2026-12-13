@@ -12,10 +12,12 @@ def pmx_library_name(source, multiple=False):
     return ' / '.join(parts)
 
 
-def pending_pmx_sources(files, prepared):
+def pending_pmx_sources(files, prepared, source_folders=()):
     known = {entry.get('variant_model') or str(entry.get('preview_model', '')).removeprefix('pmx/')
              for entry in prepared.values()}
-    return {path for path in files if path.lower().endswith('.pmx') and path not in known}
+    prefixes=tuple(folder.strip('/').casefold()+'/' for folder in source_folders)
+    return {path for path in files if path.lower().endswith('.pmx') and path not in known
+            and (not prefixes or path.casefold().startswith(prefixes))}
 
 
 def source_package_prefix(path):

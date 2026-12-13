@@ -6,6 +6,7 @@ passes only when its assertions hold; failures are reported with the exception t
 """
 import json
 import tempfile
+import time
 from pathlib import Path
 
 from agent_connections import Connections
@@ -121,18 +122,17 @@ def rejected_step_changes_nothing(runtime, root):
 
 
 def reviewer_blocks_an_unproven_finish(runtime, root):
-    model = ScriptedModel([{'tool': 'files.list', 'arguments': {'path': '.'}}, {'done': True, 'summary': 'I finished everything.'}] * 3,
+    model = ScriptedModel([{'tool': 'files.list', 'arguments': {'path': '.'}},
+                           *[{'done': True, 'summary': 'I finished everything.'}]*3],
                           reviewer='{"verified":false,"reason":"No document was written."}')
     identifier = runtime.new_run('Read my folder and write a summary document', str(root), True)['id']
     state = runtime.plan(identifier, model)
-    assert state['status'] == 'ready', state['status']
-    assert state['recovery_cycles'] == 1, state.get('recovery_cycles')
-    assert 'No document was written.' in state['summary'], state['summary']
-    assert not (root / 'summary.md').exists()
-    state = runtime.plan(identifier, model)
-    assert state['recovery_cycles'] == 2, state.get('recovery_cycles')
-    state = runtime.plan(identifier, model)
     assert state['status'] == 'blocked', state['status']
+    assert state['recovery_cycles'] == 3, state.get('recovery_cycles')
+    assert model.counts['reviewer'] == 3, model.counts
+    assert len(state['steps']) == 1 and state['steps'][0]['tool'] == 'files.list', step_tools(state)
+    assert not (root / 'summary.md').exists(), 'The reviewer cannot authorize a write'
+    assert 'No document was written.' in state['summary'], state['summary']
     assert 'three finish claims' in state['summary'], state['summary']
     return 'finish claim checked %d times · recovery reached %s · task ended %s' % (
         model.counts['reviewer'], state['recovery_cycles'], state['status'])
@@ -248,6 +248,97 @@ def workspace_escape_is_refused(runtime, root):
     raise AssertionError('a path outside the workspace was accepted')
 
 
+def interrupted_write_needs_reconciliation(runtime, root):
+    run = runtime.new_run('Draft a report', str(root), True, approval_mode='ask')
+    identifier = run['id']
+    runtime.propose(identifier, 'files.write', {'path': 'Report.md', 'content': '# Report'})
+    runtime.runs[identifier]['steps'][-1]['status'] = 'running'
+    runtime.runs[identifier]['status'] = 'running'
+    runtime._save_runs()
+    runtime.runs.clear()
+    runtime._load_runs()
+    restored = runtime.state(identifier)
+    assert restored['status'] == 'needs_reconciliation', restored
+    assert restored['steps'][-1]['status'] == 'outcome_unknown', restored
+    assert not restored.get('auto_resume')
+    try:
+        runtime.resume(identifier, None)
+    except ValueError as error:
+        assert 'outcome' in str(error).lower()
+    else:
+        raise AssertionError('Task resumed before its unknown outcome was reconciled')
+    reconciled = runtime.reconcile_outcome(identifier, restored['steps'][-1]['id'], 'not_applied', 'Verified that Report.md is absent.')
+    assert reconciled['status'] == 'ready', reconciled
+    assert reconciled['steps'][-1]['status'] == 'verified_not_applied', reconciled
+
+
+def task_permission_does_not_inherit_global_full_access(runtime, root):
+    runtime.set_approval_mode('full')
+    run = runtime.new_run('Draft a report', str(root), True, approval_mode='ask', shell_scope='docker_only')
+    action = runtime.propose(run['id'], 'files.write', {'path': 'Report.md', 'content': '# Report'})['steps'][-1]
+    assert not runtime._auto_allowed(action)
+    assert run['shell_scope'] == 'docker_only'
+    try:
+        runtime._prepare(runtime.runs[run['id']], 'shell.run', {'command': 'echo hello'})
+    except ValueError as error:
+        assert 'docker' in str(error).lower()
+    else:
+        raise AssertionError('Docker-only task accepted a host command')
+
+
+def factual_future_statement_can_finish(runtime, root):
+    (root / 'schedule.txt').write_text('Delivery will move to Friday.', encoding='utf-8')
+    model = ScriptedModel([{'tool': 'files.read', 'arguments': {'path': 'schedule.txt'}},
+                           {'done': True, 'summary': 'Delivery will move to Friday.'}])
+    run = runtime.new_run('Read schedule.txt and report the delivery day.', str(root), True)
+    result = runtime.plan(run['id'], model)
+    assert result['status'] == 'completed', result
+    assert result['summary'] == 'Delivery will move to Friday.'
+
+
+def read_only_task_refuses_mutations(runtime, root):
+    run = runtime.new_run('Research only', str(root), True, approval_mode='full', read_only=True)
+    for tool, args in [('files.write', {'path': 'Report.md', 'content': '# Report'}), ('shell.run', {'command': 'echo hello'})]:
+        try:
+            runtime.propose(run['id'], tool, args)
+        except ValueError as error:
+            assert 'read-only' in str(error).lower(), error
+        else:
+            raise AssertionError(f'Read-only task accepted {tool}')
+    runtime.propose(run['id'], 'files.list', {'path': '.'})
+
+
+def read_only_repeat_uses_recorded_evidence(runtime, root):
+    (root / 'notes.txt').write_text('Owner: Nila.', encoding='utf-8')
+    read = {'tool': 'files.read', 'arguments': {'path': 'notes.txt'}}
+    model = ScriptedModel([read, read, {'done': True, 'summary': 'Nila owns the item.'}])
+    run = runtime.new_run('Read notes.txt and name the owner.', str(root), read_only=True)
+    state = runtime.plan(run['id'], model)
+    assert state['status'] == 'completed', state.get('summary')
+    assert step_tools(state) == ['files.read'], step_tools(state)
+    assert model.planner_calls[-1]['evidence'][0]['text'] == 'Owner: Nila.'
+    assert model.counts['reviewer'] == 1
+
+
+def verifies_interrupted_local_write(runtime, root):
+    run = runtime.new_run('Create Report.md', str(root))
+    identifier = run['id']
+    runtime.propose(identifier, 'files.write', {'path': 'Report.md', 'content': '# Expected'})
+    step = runtime.runs[identifier]['steps'][-1]
+    step['status'] = 'running'
+    runtime.runs[identifier]['status'] = 'running'
+    runtime._save_runs()
+    runtime.runs.clear()
+    runtime._load_runs()
+    path = root / 'Report.md'
+    path.write_bytes(b'# Different')
+    assert runtime.verify_outcome(identifier, step['id'])['status'] == 'needs_reconciliation'
+    path.write_bytes(b'# Expected')
+    verified = runtime.verify_outcome(identifier, step['id'])
+    assert verified['status'] == 'ready', verified
+    assert verified['steps'][-1]['result']['verified_by_sakura'] is True
+
+
 SCENARIOS = [
     ('auto-continue reads, a human approves writes', read_only_then_write),
     ('existing files are never overwritten', write_never_overwrites),
@@ -256,6 +347,12 @@ SCENARIOS = [
     ('a rejected step changes nothing', rejected_step_changes_nothing),
     ('an unproven finish is checked and retried', reviewer_blocks_an_unproven_finish),
     ('the step budget stops and resume re-opens it', step_budget_stops_then_resume_continues),
+    ('an interrupted write is reconciled before resume', interrupted_write_needs_reconciliation),
+    ('task approval and shell scope override global access', task_permission_does_not_inherit_global_full_access),
+    ('a reported future date is accepted as verified evidence', factual_future_statement_can_finish),
+    ('read-only tasks refuse file writes and shell commands', read_only_task_refuses_mutations),
+    ('a repeated read is answered from verified evidence', read_only_repeat_uses_recorded_evidence),
+    ('a matching local file resolves an interrupted write', verifies_interrupted_local_write),
     ('image evidence needs approval first', image_evidence_never_auto_runs),
     ('memory gives pointers, not transcripts', memory_pointers_carry_ids_not_transcripts),
     ('a tampered pending action is refused', tampering_with_a_pending_action_is_refused),
@@ -265,14 +362,41 @@ SCENARIOS = [
 ]
 
 
-def run_scenario(function):
+def _tool_counts(runtime):
+    counts = {}
+    for run in runtime.runs.values():
+        for step in run.get('steps') or []:
+            if isinstance(step, dict):
+                tool = str(step.get('tool') or '')
+                counts[tool] = counts.get(tool, 0) + 1
+    return counts
+
+
+def run_scenario(function, metrics=None):
+    """Run one scenario in a throwaway profile; `metrics` also reports what it cost.
+
+    Metrics are filled whether the scenario passed or failed, because a benchmark that only
+    measures the passing runs cannot show a step budget creeping up on the failing one.
+    """
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         runtime = AgentRuntime(Connections(root / 'connections.json'))
+        started = time.monotonic()
         try:
             return {'passed': True, 'evidence': str(function(runtime, root))[:500]}
         except Exception as error:
             return {'passed': False, 'evidence': type(error).__name__ + ': ' + str(error)[:480]}
+        finally:
+            if metrics is not None:
+                steps = [step for run in runtime.runs.values()
+                         for step in run.get('steps') or [] if isinstance(step, dict)]
+                metrics.update({
+                    'seconds': round(time.monotonic() - started, 2),
+                    'tasks': len(runtime.runs),
+                    'steps': len(steps),
+                    'plans': sum(1 for event in runtime.trace.tail(500) if event.get('kind') == 'plan'),
+                    'tools': _tool_counts(runtime),
+                })
 
 
 def run_all():

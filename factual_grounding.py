@@ -295,3 +295,24 @@ def unsupported_tool_claim(reply, question):
         r"checked (?:online|the (?:web|internet|official (?:website|specifications)))|"
         r"opened (?:your|the) (?:app|file|browser)|installed|deleted|sent (?:the|your) (?:email|message))\b",
         reply, re.I))
+
+
+# A file was never opened unless this turn carried its text. Describing a document from
+# nothing but its name is the same class of invention as claiming a PC action ran.
+_DOCUMENT_CLAIM = re.compile(
+    r"\b(?:i (?:can|will|just|have|already) (?:read|open(?:ed)?|see)|i(?:'ve| have) read"
+    r"|reading (?:the|your|that) (?:pdf|file|document|resume)"
+    r"|the (?:pdf|file|document|resume) (?:says|mentions|shows|lists|contains|reads)"
+    r"|it appears to be a (?:resume|pdf|document|cv))\b", re.I)
+
+DOCUMENT_UNAVAILABLE = ('I cannot open that file from chat. Say "read <file name>" for a file in your '
+                        'Google Drive, or attach it here and I will use what it actually says.')
+
+
+def invented_document_access(reply, question='', has_attachments=False):
+    """True when a reply describes a document this turn was never given."""
+    if has_attachments:
+        return False
+    if not re.search(r'\b(?:pdf|file|document|resume|cv|doc|spreadsheet|sheets?)\b', question or '', re.I):
+        return False
+    return bool(_DOCUMENT_CLAIM.search(reply or ''))

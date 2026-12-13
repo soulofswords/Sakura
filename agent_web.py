@@ -1,8 +1,13 @@
 """Read-only web lookup for the agent. Approved writes are unaffected."""
 import html
 import ipaddress
+import json
+import os
+from pathlib import Path
 import re
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -293,8 +298,11 @@ def search(query, max_results=6, credentials=None):
     if key and gemini_model:
         sources.append(('Google Search via Gemini',
                         lambda: _grounded(term, limit, key, gemini_model)))
-    sources += [('DuckDuckGo', lambda: _duckduckgo(term, limit)),
-                ('Wikipedia', lambda: _wikipedia(term, limit))]
+    # Wikipedia answers without a key and DuckDuckGo currently answers automated clients with a
+    # CAPTCHA, so the scraper is tried last: it cannot spend a spoken turn's time budget on a
+    # challenge page while a real source is one request away.
+    sources += [('Wikipedia', lambda: _wikipedia(term, limit)),
+                ('DuckDuckGo', lambda: _duckduckgo(term, limit))]
     failures = []
     for name, gather in sources:
         try:
@@ -310,15 +318,72 @@ def search(query, max_results=6, credentials=None):
     return {'ok': True, 'results': [], 'note': 'No public, readable results were found for that query.'}
 
 
-def fetch(url, characters=12000):
+def _fetch_args(url, characters):
     if not isinstance(url, str) or len(url.strip()) > MAX_URL:
         raise ValueError(f'Provide one URL up to {MAX_URL} characters.')
     try:
         cap = int(characters)
     except (TypeError, ValueError):
         raise ValueError('Character limit must be a number.') from None
-    cap = min(20000, max(500, cap))
-    location = url.strip()
+    return url.strip(), min(20000, max(500, cap))
+
+
+def _obscura_output(url, cap):
+    configured = os.environ.get('SAKURA_OBSCURA_PATH', '').strip()
+    if not configured and os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
+        configured = str(Path(os.environ['LOCALAPPDATA']) / 'Sakura/tools/obscura-0.2.8/obscura.exe')
+    executable = Path(configured)
+    if (not executable.is_absolute() or not executable.is_file() or
+            (os.name == 'nt' and executable.suffix.lower() != '.exe')):
+        raise ValueError('Obscura is unavailable. Use the standard web reader or install the optional Obscura reader.')
+
+    expression = ("({url: location.href, text: (document.body?.innerText || '').slice(0,"
+                  + str(cap) + ")})")
+    command = [str(executable), 'fetch', '--quiet', '--obey-robots', '--timeout', '8', '--eval', expression, url]
+    system_env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
+    with tempfile.TemporaryDirectory(prefix='sakura-obscura-') as profile:
+        system_env.update(TEMP=profile, TMP=profile, TMPDIR=profile, HOME=profile, USERPROFILE=profile)
+        try:
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, cwd=profile, env=system_env,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
+                deadline = threading.Timer(12, child.kill)
+                deadline.start()
+                try:
+                    limit = 160_000
+                    output = child.stdout.read(limit + 1)
+                    if len(output) > limit:
+                        child.kill()
+                        raise ValueError('The rendered page exceeded the web reader limit.')
+                    if child.wait():
+                        raise ValueError('Obscura could not finish reading the page. Try the standard reader or browser.')
+                    return output
+                finally:
+                    deadline.cancel()
+        except OSError:
+            raise ValueError('Sakura could not start the optional Obscura reader.') from None
+
+
+def render(url, characters=12000):
+    location, cap = _fetch_args(url, characters)
+    _vetted(location)
+    raw = _obscura_output(location, cap)
+    try:
+        data = json.loads(raw)
+        final, text = data['url'], data['text']
+        if not isinstance(final, str) or len(final) > MAX_URL or not isinstance(text, str):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError) as error:
+        raise ValueError('Obscura returned an unreadable page.') from error
+    _vetted(final)
+    text = text.strip()[:cap]
+    if not text:
+        raise ValueError('Obscura found no readable text on the page.')
+    return {'ok': True, 'url': final, 'content_type': 'text/html', 'text': text, 'reader': 'obscura'}
+
+
+def fetch(url, characters=12000):
+    location, cap = _fetch_args(url, characters)
     visits = []
     response = None
     try:

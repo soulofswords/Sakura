@@ -1,5 +1,6 @@
 """Provider-bound model discovery and small generation checks; never trial keys elsewhere."""
 import re
+import time
 import requests
 from cloud_api import PROVIDERS,validate
 
@@ -16,10 +17,11 @@ def provider_error(provider,response,key=''):
     elif status==401 or 'api_key_invalid' in info or 'api key not valid' in info:hint='API key rejected. Save a key issued by this provider.'
     elif status==403:hint='Access denied. Check project/API permissions, key restrictions and regional availability.'
     elif status==404:hint='Model or endpoint not found. Use Find available models and select a compatible chat model.'
+    elif status==503:hint='The selected model is temporarily busy or unavailable; this is not an invalid-key error. Try again shortly or select another available model.'
     elif status>=500:hint='Service temporarily unavailable. Try again later.'
     else:hint='Request rejected. Check this model and its supported API features.'
     if key:detail=detail.replace(key,'[redacted]')
-    detail=re.sub(r'(?i)(?:sk-[\w-]{4,}|AIza[\w-]{4,}|Bearer\s+\S+)','[redacted]',detail)
+    detail=re.sub(r'(?i)(?:sk-[\w-]{4,}|AIza[\w-]{4,}|AQ\.[A-Za-z0-9_-]{16,}|Bearer\s+\S+)','[redacted]',detail)
     detail=' '.join(detail.split())[:420]
     code=re.sub(r'[^A-Za-z0-9_.-]','',code)[:80]
     return f'{provider}: {hint} (HTTP {status}'+(f', {code}' if code else '')+').'+(f' Provider detail: {detail}' if detail else '')
@@ -35,8 +37,14 @@ def connection(provider,key,model='',endpoint=''):
     return base,model,headers
 
 def fetch(provider,key,method,url,headers,**kwargs):
-    try:response=requests.request(method,url,headers=headers,timeout=(5,30),allow_redirects=False,**kwargs)
-    except requests.RequestException:raise ValueError(f'{provider} could not be reached. Check internet access and the API endpoint.') from None
+    for attempt in range(3 if provider=='gemini' else 1):
+        try:response=requests.request(method,url,headers=headers,timeout=(5,20),allow_redirects=False,**kwargs)
+        except requests.RequestException:raise ValueError(f'{provider} could not be reached. Check internet access and the API endpoint.') from None
+        if response.status_code not in (500,502,503,504) or provider!='gemini' or attempt==2:break
+        delay=2**attempt
+        try:delay=max(delay,min(5,float(response.headers.get('Retry-After','0'))))
+        except (ValueError,TypeError):pass
+        time.sleep(delay)
     if not 200<=response.status_code<300:raise ValueError(provider_error(provider,response,key))
     try:return response.json()
     except ValueError:raise ValueError(f'{provider} returned invalid API JSON. Check the configured endpoint.') from None

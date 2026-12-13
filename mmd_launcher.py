@@ -72,9 +72,9 @@ def find_mmd(value):
     return path.resolve()
 
 
-def open_mmd(value,relative_path):
-    from pmx_editor import model_file
-    file=model_file(relative_path)
+def open_mmd(value,relative_path,*,model_root=None):
+    from pmx_editor import MODELS,model_file
+    file=model_file(relative_path,model_root=model_root if model_root is not None else MODELS)
     if os.name!='nt':raise RuntimeError('MikuMikuDance is available on Windows.')
     path=find_mmd(value)
     if path is None:raise ValueError('Choose MikuMikuDance.exe from its complete installation folder.')

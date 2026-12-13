@@ -5,10 +5,12 @@ import re
 
 def planner_tools(catalog, query='', *, max_tools=80, max_bytes=24000):
     words=set(re.findall(r'[a-z0-9]{3,}', query.lower()))
+    literals=set(re.findall(r'\b[a-z][a-z0-9_]*(?:[.:][a-z0-9_-]+)+\b', query.lower()))
     def relevance(item):
         name=str(item.get('name',''))
         tokens=set(re.findall(r'[a-z0-9]{3,}',(name+' '+str(item.get('description',''))).lower()))
-        return (-len(words & tokens), not name.startswith('mcp:'), name)
+        name_words=set(re.findall(r'[a-z0-9]{3,}',name.lower()))
+        return (name.casefold() not in literals, -len(words & name_words), -len(words & tokens), name)
     result=[];used=2
     for item in sorted(catalog,key=relevance):
         schema=item.get('inputSchema') or {}

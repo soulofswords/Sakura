@@ -13,6 +13,8 @@ _CAPABILITIES=[
  {'id':'audio.volume','name':'System output volume','examples':['set volume to 30%','volume up','mute volume','unmute volume'],'permission':'computer_access','platform':'Windows'},
  {'id':'display.brightness','name':'Primary display brightness','examples':['brightness','set brightness to 40%','brightness up'],'permission':'computer_access','platform':'Windows DDC/CI','scope':'Reads the primary monitor; a change follows the PC-action review setting in Theme → Computer access.'},
  {'id':'audio.voice','name':'My own speaking voice','examples':['switch to Bella','use the Nicole voice','talk like Puck','what voices do I have'],'permission':'none','scope':'Any installed Kokoro or Windows voice by name; ambiguous names are asked about instead of guessed'},
+ {'id':'model.switch','name':'Which AI model answers','examples':['switch to the local model','use the 4b model','switch to qwen 4b','switch to the 35b model'],'permission':'none','scope':'Only a model installed on this PC. “The local model” with no name means Qwen3-VL 4B; a name matching several models is asked about instead of guessed.'},
+ {'id':'model.list','name':'Which AI models are installed','examples':['what models do I have','list models','which models can I use'],'permission':'none','scope':'Installed Ollama models plus any model imported into the Local AI panel.'},
  {'id':'clipboard.read','name':'Read clipboard text','examples':['read clipboard','what is on the clipboard','paste clipboard'],'permission':'none','scope':'Reads the current Windows clipboard text. Never watches the clipboard continuously.'},
  {'id':'clipboard.write','name':'Write text to clipboard','examples':['copy hello world to clipboard','set clipboard to'],'permission':'none','scope':'Writes text to the Windows clipboard. Maximum 4096 characters.'},
  {'id':'clipboard.transform','name':'Transform clipboard text','examples':['make clipboard uppercase','clipboard to lowercase','trim clipboard','capitalize clipboard'],'permission':'none','scope':'Reads clipboard text, applies a simple text transform (uppercase, lowercase, title, sentence, trim), and writes it back.'},
@@ -36,7 +38,7 @@ def capabilities():return [dict(x) for x in _CAPABILITIES]
 # Changing which voice Sakura speaks with, forgetting one saved fact, and plain text
 # clipboard reads/writes are her own settings, not PC actions. The AI clipboard rewrite
 # still needs computer access because it sends the text to a model.
-_NO_PERMISSION={'audio.voice','audio.voices','memory.forget',
+_NO_PERMISSION={'audio.voice','audio.voices','memory.forget','model.switch','model.list',
                 'clipboard.read','clipboard.write','clipboard.transform',
                 'expression.change','skills.execute','memory.browse'}
 def runs():
@@ -174,6 +176,12 @@ def classify(text):
     if match:return ('display.brightness',{'action':match.group(1)})
     if t in ('brightness','brightness level','current brightness','what is the brightness','what is my brightness'):
         return ('display.brightness',{'action':'get'})
+    # Models first: “switch to the local model” fuzzy-matches four Kokoro voice names otherwise.
+    from model_selection import request as model_request
+    model_wanted=model_request(t)
+    if model_wanted:
+        if model_wanted.get('show'):return ('model.list',{})
+        return ('model.switch',{'label':model_wanted['label']})
     from spoken_voice import request as voice_request
     wanted=voice_request(t)
     if wanted:
@@ -257,6 +265,13 @@ def execute(action,arguments,bindings=None):
         chosen=resolve(arguments['label'])
         from app import switch_voice
         return switch_voice(chosen['id'])
+    if action=='model.list':
+        from model_selection import summary
+        from app import selectable_models
+        return {'ok':True,'reply':summary(selectable_models()),'data':{}}
+    if action=='model.switch':
+        from app import switch_model
+        return switch_model(arguments.get('label',''))
     if action=='files.find':
         data=find_files(**arguments)
         reply=('Found: '+', '.join(x['name'] for x in data['files'])+'.' if data['files'] else 'No matching files found in '+arguments['location']+'.')
@@ -472,7 +487,7 @@ def handle_command(text,computer_access=False,assistant_name='Sakura',channel='d
     if text in ('stop current task','cancel current task','stop current sequence'):
         return 'Stopping before the next action.' if cancel_run() else 'There is no running action sequence.'
     if text in ('what actions can you do','show capabilities','list capabilities','show available actions','what can you do','what are your capabilities'):
-        return 'I can check PC status, change system volume, find files by name, open apps and websites, click and type on screen, press keyboard shortcuts, scroll, manage timers and alarms, switch my own speaking voice by name, and switch NVIDIA Broadcast camera and microphone effects such as background blur or studio voice. Join up to five supported actions with “then”. PC, file, desktop-input and Broadcast actions need computer access enabled, and screen clicks, typing and shortcuts are reviewed before they run.'
+        return 'I can check PC status, change system volume, find files by name, open apps and websites, click and type on screen, press keyboard shortcuts, scroll, manage timers and alarms, switch my own speaking voice by name, switch which installed AI model answers me, and switch NVIDIA Broadcast camera and microphone effects such as background blur or studio voice. Join up to five supported actions with “then”. PC, file, desktop-input and Broadcast actions need computer access enabled, and screen clicks, typing and shortcuts are reviewed before they run.'
     try:
         action=classify(text)
         if action:

@@ -1,11 +1,67 @@
 """Google Workspace tools. All calls enter through Agent's existing review gate."""
+import asyncio
 import hashlib
 import json
 import re
 from urllib.parse import quote
 import requests
-from agent_calendar import google_calendar, DRIVE_SCOPE
+from agent_calendar import GoogleCalendar, google_calendar, DRIVE_SCOPE
 from agent_connections import secret_get
+
+WORKSPACE_MCP_SCOPES = {
+    'Gmail': 'gmail.readonly',
+    'Drive': 'drive.readonly',
+    'Docs': 'documents.readonly',
+    'Sheets': 'spreadsheets.readonly',
+    'Calendar': 'calendar.events.readonly',
+}
+
+
+class WorkspaceAgentOAuth(GoogleCalendar):
+    credential_slot = 'google-workspace-agent'
+    client_env = 'SAKURA_GOOGLE_AGENT_OAUTH_CLIENT_ID'
+    label = 'Google Workspace MCP'
+    required_scopes = tuple('https://www.googleapis.com/auth/' + scope for scope in WORKSPACE_MCP_SCOPES.values())
+
+    def status(self):
+        status = super().status()
+        return {key: status[key] for key in ('configured', 'connected', 'reconnect_required')}
+
+
+workspace_agent = WorkspaceAgentOAuth()
+
+
+def verify_workspace_mcp():
+    _, headers = workspace_agent._auth()
+    services = asyncio.run(_list_workspace_mcp_tools(headers))
+    return {'ready': all(service['ok'] for service in services), 'services': services}
+
+
+async def _list_workspace_mcp_tools(headers):
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def probe(service):
+        url = f'https://{service.lower()}mcp.googleapis.com/mcp/v1self'
+        try:
+            async with asyncio.timeout(12):
+                async with streamable_http_client(url, http_client=client, terminate_on_close=False) as streams:
+                    async with ClientSession(*streams[:2]) as session:
+                        await session.initialize()
+                        result = await session.list_tools()
+                        if result.tools:
+                            return {'service': service, 'ok': True, 'listed_tools': len(result.tools)}
+                        message = 'Google returned an empty tool list.'
+        except TimeoutError:
+            message = 'Google did not respond in time.'
+        except Exception:
+            message = 'Tool discovery failed. Check the enabled MCP server and AI-agent OAuth access.'
+        return {'service': service, 'ok': False, 'message': message}
+
+    async with httpx.AsyncClient(headers=headers, timeout=10, follow_redirects=False) as client:
+        return await asyncio.gather(*(probe(service) for service in WORKSPACE_MCP_SCOPES))
+
 
 def binding():
     saved=secret_get('google-calendar')

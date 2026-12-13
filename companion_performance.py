@@ -1,0 +1,62 @@
+"""Bounded sentence-performance metadata shared by voice synthesis and avatar playback.
+
+This supplies timing and voice mappings for local synthesis.
+"""
+
+import re
+
+from companion_studio_settings import mood_name, settings, visual_mood
+
+
+DELIVERY = {
+    "happy": (7, 0.14),
+    "amused": (9, 0.13),
+    "surprised": (6, 0.20),
+    "concerned": (-8, 0.26),
+    "focused": (-4, 0.21),
+}
+SENTENCE_BREAK = re.compile(
+    r"(?<!\b[A-Z]\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bMrs\.)"
+    r"(?<=[.!?…。！？।])\s+|(?<=[。！？।])(?=[^\s。！？।])"
+)
+
+
+def speech_phrases(text, rate, pause):
+    phrases = SENTENCE_BREAK.split(text.strip(), maxsplit=7)
+    delivery = []
+    for index, phrase in enumerate(phrases):
+        emphasis = 4 if phrase.endswith(("!", "！")) else -4 if phrase.endswith(("?", "？")) else 0
+        gap = pause if index + 1 < len(phrases) else 0
+        delivery.append((phrase, max(-40, min(40, rate + emphasis)), gap))
+    return delivery
+
+
+def sentence_performance(text, requested=None):
+    config = settings().read()
+    if not config["performance"]:
+        return None
+    if requested is not None:
+        emotion = mood_name(requested)
+    else:
+        from companion_emotions import reply_emotion
+
+        mood = reply_emotion("", text)
+        emotion = {
+            "happy": "casual_happy",
+            "amused": "casual_laughing",
+            "concerned": "casual_caring",
+            "surprised": "casual_surprise",
+            "focused": "serious_neutral",
+            "curious": "casual_neutral",
+        }.get(mood, "casual_neutral")
+    voice = config["voice_map"].get(emotion, {})
+    mood = "focused" if emotion == "serious_neutral" else visual_mood(emotion)
+    rate, pause = DELIVERY.get(mood, (0, 0.17))
+    return {
+        "key": emotion,
+        "emotion": mood,
+        "pause": voice.get("pause", pause),
+        "rate": voice.get("rate", rate),
+        "voice": voice.get("voice", ""),
+        "voice_capability": "voice selection, pacing and pauses; emotional acting depends on the voice engine",
+    }

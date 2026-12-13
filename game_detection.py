@@ -7,14 +7,20 @@ NON_GAMES = {'chrome.exe', 'msedge.exe', 'firefox.exe', 'explorer.exe', 'vlc.exe
              'obs64.exe', 'discord.exe', 'steam.exe', 'code.exe', 'python.exe', 'pythonw.exe',
              'powershell.exe', 'pwsh.exe', 'cmd.exe', 'windowsterminal.exe',
              'epicgameslauncher.exe', 'epicwebhelper.exe', 'steamwebhelper.exe',
-             'wallpaper64.exe', 'wallpaper32.exe', 'blender.exe', 'vtube studio.exe', 'vroidstudio.exe'}
+             'wallpaper64.exe', 'wallpaper32.exe', 'blender.exe', 'vtube studio.exe', 'vroidstudio.exe',
+             'sakura companion.exe', 'sakura vtuber.exe'}
+
+
+def _non_game_path(executable):
+    path = executable.lower().replace('\\', '/')
+    name = path.rsplit('/', 1)[-1]
+    return not name or name in NON_GAMES or '/steamapps/common/wallpaper_engine/' in path
 
 
 def classify_game(executable, fullscreen=False):
-    path = executable.lower().replace('\\', '/')
-    name = path.rsplit('/', 1)[-1]
-    if not name or name in NON_GAMES:
+    if _non_game_path(executable):
         return False
+    path = executable.lower().replace('\\', '/')
     return any(marker in path for marker in ('/steamapps/common/', '/epic games/',
         '/riot games/', '/games/', '/gog galaxy/games/', '/xboxgames/')) or fullscreen
 
@@ -112,7 +118,7 @@ def installed_game_process_names():
         for pattern in ('*.exe', '*/Binaries/Win64/*.exe', 'Binaries/Win64/*.exe'):
             for executable in root.glob(pattern):
                 name = executable.name.lower()
-                if name not in NON_GAMES and not any(word in name for word in ('crash', 'setup', 'unins', 'redist', 'launcher', 'anticheat', 'start_protected', 'runfallguys')):
+                if not _non_game_path(str(executable)) and not any(word in name for word in ('crash', 'setup', 'unins', 'redist', 'launcher', 'anticheat', 'start_protected', 'runfallguys')):
                     names.add(name)
     _game_names, _game_names_checked = names, time.monotonic()
     return names
@@ -165,6 +171,17 @@ def running_library_game():
                 user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(owner))
                 foreground = owner.value == process['pid']
             return {**process, 'detected': True, 'foreground': foreground}
+    # Non-Steam games can already be running behind Sakura at launch. Inspect
+    # executable locations only; never read command lines or another app's data.
+    try:import psutil
+    except ImportError:return {'detected':False,'name':'','foreground':False}
+    try:
+        for process in psutil.process_iter(['pid','name','exe'],ad_value=''):
+            info=process.info;name=(info.get('name') or '').lower()
+            if not name or name in NON_GAMES or any(word in name for word in ('launcher','crash','anticheat','setup','redist','unins')):continue
+            if classify_game(info.get('exe') or ''):
+                return {'detected':True,'name':info['name'],'pid':info['pid'],'foreground':False}
+    except (OSError,psutil.Error):pass
     return {'detected': False, 'name': '', 'foreground': False}
 
 

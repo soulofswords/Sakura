@@ -8,8 +8,8 @@ from personal_features import features
 def install(router,guard,call,consent,runtime,model_getter,local_ai,provider_status):
     folders=FolderKnowledge(runtime.store_path.parent/'knowledge-folders.json',runtime.knowledge)
     routing=ModelChoice(runtime.store_path.parent/'model-routing.json')
-    from speaker_profiles import SpeakerProfiles
-    speakers=SpeakerProfiles(runtime.store_path.parent/'voiceprint')
+    from speaker_profiles import speaker_service
+    speakers=speaker_service(runtime.store_path.parent/'voiceprint')
     async def models():
         rows=await call(provider_status) if provider_status else []
         output={}
@@ -17,19 +17,35 @@ def install(router,guard,call,consent,runtime,model_getter,local_ai,provider_sta
             if item.get('ready') and item.get('id')!='auto':
                 try:output[item['id']]=await call(model_getter,item['id'])
                 except ValueError:continue
-        if (await call(local_ai.status)).get('loaded'):output['sakura-native']=local_ai
+        native_status=await call(local_ai.status)
+        if native_status.get('loaded'):
+            output['sakura-native']=local_ai
+            if native_status.get('engine')=='colibri':output['colibri']=local_ai
         return output
     async def choose(choice,category='coding'):
         if choice=='auto':return routing.select(category,await models())[1]
-        return local_ai if choice=='sakura-native' else await call(model_getter,choice)
+        if choice in ('sakura-native','colibri'):
+            status=await call(local_ai.status)
+            if not status.get('loaded'):raise ValueError('Load a model in Sakura Local AI first.')
+            if choice=='colibri' and status.get('engine')!='colibri':raise ValueError('Colibri needs a loaded Qwen3.6 or Qwen3.8 model; choose one in the Local AI panel.')
+            return local_ai
+        return await call(model_getter,choice)
     def choose_sync(choice='current'):
-        if choice!='auto':return local_ai if choice=='sakura-native' else model_getter(choice)
+        if choice!='auto':
+            if choice in ('sakura-native','colibri'):
+                status=local_ai.status()
+                if not status.get('loaded'):raise ValueError('Load a model in Sakura Local AI first.')
+                if choice=='colibri' and status.get('engine')!='colibri':raise ValueError('Colibri needs a loaded Qwen3.6 or Qwen3.8 model; choose one in the Local AI panel.')
+                return local_ai
+            return model_getter(choice)
         available={}
         for row in (provider_status() if provider_status else [])[:10]:
             if row.get('ready') and row.get('id')!='auto':
                 try:available[row['id']]=model_getter(row['id'])
                 except ValueError:continue
-        if local_ai.status().get('loaded'):available['sakura-native']=local_ai
+        if local_ai.status().get('loaded'):
+            available['sakura-native']=local_ai
+            if local_ai.status().get('engine')=='colibri':available['colibri']=local_ai
         return routing.select('coding',available)[1]
 
     @router.get('/api/agent/speakers',dependencies=guard)
@@ -96,7 +112,7 @@ def install(router,guard,call,consent,runtime,model_getter,local_ai,provider_sta
     @router.post('/api/agent/features',dependencies=guard)
     async def feature_config(payload:dict):
         if 'guest' in payload:raise HTTPException(400,'Use the dedicated guest-session switch.')
-        await consent('Enable optional personal features',{'switches':payload,'phone_memory':'Allows paired phones to copy up to 100 saved references. No account tokens or original files.','phone_history':'Allows paired phones to preview and import retained raw PC conversation messages into a separate phone copy. This can contain private dialogue. No account tokens, files or trusted facts. Off by default.','camera_style':'Only explicit user-selected style hints, never inferred feelings.','shared_context':'Only manually entered collab messages; no private history.'})
+        await consent('Enable optional personal features',{'switches':payload,'phone_memory':'Allows paired phones to copy up to 100 saved references. No account tokens or original files.','phone_history':'Allows paired phones to exchange retained raw conversation messages with this PC when automatic sharing is enabled on the phone. This can contain private dialogue. No account tokens, files or trusted facts. Off by default.','camera_style':'Only explicit user-selected style hints, never inferred feelings.','shared_context':'Only manually entered collab messages; no private history.'})
         return features().configure(payload)
     @router.get('/api/agent/expenses',dependencies=guard)
     async def expenses(month:str=''):return await call(features().expenses,month)

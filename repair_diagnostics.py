@@ -63,7 +63,10 @@ def _probe(opener, url, timeout):
     except OSError:
         return {'url': url, 'state': 'closed'}
     try:
-        with opener.open(url, timeout=timeout) as response:
+        import gui_server
+        from local_api_security import open_backend_identity
+        own_backend = url == f'http://{gui_server.HOST}:{gui_server.port}/api/identity'
+        with (open_backend_identity(timeout) if own_backend else opener.open(url, timeout=timeout)) as response:
             body = response.read(4096)
         return {'url': url, 'state': 'open', 'status': getattr(response, 'status', 200),
                 'body': body[:1200].decode('utf-8', 'replace')}
