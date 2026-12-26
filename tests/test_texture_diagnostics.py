@@ -70,6 +70,21 @@ class TextureDiagnosticsTests(unittest.TestCase):
             Image.new('RGBA', (4, 4), (20, 40, 70, 255)).save(root / 'hair.png')
             self.assertEqual(client.post('/api/models/texture-diagnose', json=payload).json()['slots'][0]['status'], 'invalid', 'Ambiguous copies require manual selection')
 
+    def test_incomplete_inventory_never_returns_a_partial_match(self):
+        from pmx_texture_repair import PackageTextures
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / 'hair.png'
+            Image.new('RGB', (4, 4)).save(image)
+            package = PackageTextures(root / 'one.pmx')
+            entries = [image] + [root / '._ignored'] * 10000
+            with patch.object(Path, 'iterdir', return_value=entries):
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError, '10,000'):
+                        package.recover('tex/hair.png')
+                    self.assertIsNone(package.inventory)
+            self.assertIsNotNone(package.recover('tex/hair.png'))
+
     def test_recovery_never_reads_a_copy_outside_the_model_package(self):
         from pmx_texture_repair import PackageTextures
         with tempfile.TemporaryDirectory() as directory:
@@ -80,7 +95,21 @@ class TextureDiagnosticsTests(unittest.TestCase):
             try:
                 (package / 'hair.png').symlink_to(root / 'hair.png')
             except OSError:
-                self.skipTest('Symlink creation is unavailable')
+                import os
+                import subprocess
+                if os.name != 'nt':
+                    raise
+                external = root / 'external'
+                external.mkdir()
+                (root / 'hair.png').rename(external / 'hair.png')
+                subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                '$ErrorActionPreference="Stop"; New-Item -ItemType Junction '
+                                '-Path $env:TEST_LINK -Target $env:TEST_EXTERNAL | Out-Null'],
+                               env=dict(os.environ, TEST_LINK=str(package / 'other'),
+                                        TEST_EXTERNAL=str(external)), check=True)
+                from pmx_texture_repair import package_path
+                with self.assertRaises(ValueError):
+                    package_path(package, 'other/hair.png')
             self.assertIsNone(PackageTextures(package / 'one.pmx').recover('tex/hair.png'))
 
     def test_confirmed_repairs_missing_ambiguous_invalid_and_authored_alpha(self):
