@@ -37,7 +37,9 @@ def test_reconfiguration_waits_for_a_slow_worker_instead_of_running_two(tmp_path
         assert old_event.is_set() and bot.thread is old
     finally:
         release.set();old.join(2)
-        assert bot.configure(False,'42',token=TEST_TOKEN)['enabled'] is False
+        with patch('credentials.set_cloud_key') as saved:
+            assert bot.configure(False,'42',token=TEST_TOKEN)['enabled'] is False
+            saved.assert_called_once_with('telegram',TEST_TOKEN)
 
 
 def update(chat_id=42,text='hello'):
