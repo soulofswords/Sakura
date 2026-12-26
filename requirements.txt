@@ -23,7 +23,7 @@ pywebview
 PySide6==6.8.3
 qtpy
 Pillow>=13,<14
-pypdf>=6.21.4,<7
+pypdf>=7.4.2,<8
 -r requirements-agent.txt
 pytchat==0.5.5
 

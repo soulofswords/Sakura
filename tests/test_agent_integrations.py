@@ -51,17 +51,17 @@ def test_mcp_prompt_add_uses_review_and_real_discovery(tmp_path,monkeypatch):
     assert len(runtime.connections.public())==1
 
 
-def test_firecrawl_missing_secret_does_not_send_anything(monkeypatch):
+def test_removed_firecrawl_provider_is_rejected_without_network(monkeypatch):
     monkeypatch.setattr(integrations,'secret_get',lambda slot:{})
     with patch.object(integrations.requests,'post') as request:
-        with pytest.raises(ValueError,match='API key'):integrations.firecrawl('firecrawl.scrape',{'url':'https://example.com'})
+        with pytest.raises(ValueError,match='Unknown integration'):integrations.setup('firecrawl', Mock())
         request.assert_not_called()
 
 
 def test_chat_can_prepare_curated_setup_without_guessing_a_workspace(tmp_path):
     from teacher_agent_chat import TeacherAgentChat
     runtime=AgentRuntime(Connections(tmp_path/'connections.json'));bridge=TeacherAgentChat(runtime)
-    result=bridge.handle('Please add Firecrawl',{'conversation_mode':'teacher'},Mock(),{})
+    result=bridge.handle('Please add Playwright',{'conversation_mode':'teacher'},Mock(),{})
     pending=bridge.status(result['agent_task']['id'])['pending']
-    assert pending['tool']=='integrations.setup' and pending['arguments']=={'provider':'firecrawl'}
+    assert pending['tool']=='integrations.setup' and pending['arguments']=={'provider':'playwright'}
     assert pending['status']=='pending'

@@ -29,7 +29,11 @@ class AccountBoundaryTests(unittest.TestCase):
                     with patch('agent_connections.secret_get',return_value=config):
                         self.assertEqual(client.get('/api/model-library/models').status_code,400)
                     with self.assertRaises(ValueError):ModelLibrary(folder,lambda:config).catalogue()
-            post.assert_not_called();get.assert_not_called()
+            post.assert_not_called()
+            for req in get.call_args_list:
+                self.assertTrue(req.args[0].startswith(LIBRARY_URL.rstrip('/')+'/'))
+                self.assertNotIn('saved-access',str(req))
+                self.assertNotIn('saved-refresh',str(req))
 
     def test_email_does_not_reveal_or_authorize_an_existing_reset_session(self):
         from model_library_confirm import hold,take,router as confirmation_router

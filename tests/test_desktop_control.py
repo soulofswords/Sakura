@@ -49,7 +49,7 @@ class TargetTests(unittest.TestCase):
         user32.WindowFromPoint.return_value = 2
         user32.GetAncestor.return_value = 222
         with patch.object(ctypes, 'windll', Mock(user32=user32)), \
-             patch.object(desktop_control, 'screen_size', return_value=(1920, 1080)), \
+             patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 1920, 1080)), \
              patch.object(desktop_control, '_send') as send:
             with self.assertRaises(ValueError) as caught:
                 desktop_control.click(300, 400)
@@ -61,15 +61,15 @@ class TargetTests(unittest.TestCase):
         user32 = Mock()
         user32.GetAncestor.return_value = 111
         with patch.object(ctypes, 'windll', Mock(user32=user32)), \
-             patch.object(desktop_control, 'screen_size', return_value=(1920, 1080)), \
+             patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 1920, 1080)), \
              patch.object(desktop_control, '_send') as send, \
              patch.object(desktop_control.time, 'sleep'):
             desktop_control.click(300, 400)
-        self.assertEqual(len(send.call_args_list), 2)
+        self.assertEqual(len(send.call_args.args), 2)  # down and up together after cursor movement
 
     def test_a_refused_guard_is_reported_instead_of_raising(self):
         desktop_control._target['point'] = {'x': 300, 'y': 400, 'root': 111}
-        with patch.object(desktop_control, 'screen_size', return_value=(1920, 1080)), \
+        with patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 1920, 1080)), \
              patch.object(desktop_control, '_root_under', return_value=222), \
              patch.object(desktop_control, '_send') as send:
             result = desktop_control.execute_action('desktop.click', {'x': 300, 'y': 400})
@@ -201,7 +201,7 @@ class ExecutionTests(unittest.TestCase):
         scroll.assert_called_once_with('up', 2)
 
     def test_a_failed_click_is_reported_without_running_anything_else(self):
-        with patch.object(desktop_control, 'screen_size', return_value=(100, 100)), \
+        with patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 100, 100)), \
              patch.object(desktop_control, '_send') as send:
             result = desktop_control.execute_action('desktop.click', {'x': 500, 'y': 500})
         self.assertFalse(result['ok'])
@@ -216,7 +216,7 @@ class ExecutionTests(unittest.TestCase):
                 desktop_control.type_text('x' * 501)
 
     def test_click_outside_the_screen_is_refused(self):
-        with patch.object(desktop_control, 'screen_size', return_value=(100, 100)), \
+        with patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 100, 100)), \
              patch.object(desktop_control, '_send') as send:
             with self.assertRaises(ValueError):
                 desktop_control.click(500, 500)
@@ -265,7 +265,7 @@ class ScreenClickTests(unittest.TestCase):
              patch('ocr.engine_name', return_value='windows-ocr'), \
              patch('ocr.locate', return_value=[{'text': 'Save', 'score': 3, 'x': 100, 'y': 50,
                                                'width': 40, 'height': 20}]) as locate, \
-             patch.object(desktop_control, 'screen_size', return_value=(1920, 1080)), \
+             patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 1920, 1080)), \
              patch.object(desktop_control, 'click') as click:
             result = desktop_control.execute_action('desktop.click_text', {'label': 'Save'})
         self.assertTrue(result['ok'])
@@ -278,7 +278,7 @@ class ScreenClickTests(unittest.TestCase):
              patch('ocr.engine_name', return_value='windows-ocr'), \
              patch('ocr.locate', return_value=[{'text': 'file', 'score': 3, 'x': 10, 'y': 10,
                                                'width': 20, 'height': 10}]), \
-             patch.object(desktop_control, 'screen_size', return_value=(1920, 1080)), \
+             patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 1920, 1080)), \
              patch.object(desktop_control, 'click') as click:
             result = desktop_control.execute_action(
                 'desktop.click_text', {'label': 'file', 'button': 'right', 'times': 1})
@@ -322,7 +322,7 @@ class ScreenClickTests(unittest.TestCase):
              patch('ocr.engine_name', return_value='windows-ocr'), \
              patch('ocr.locate', return_value=[{'text': "Sakura's", 'score': 2, 'x': 100, 'y': 50,
                                                 'width': 40, 'height': 20}]), \
-             patch.object(desktop_control, 'screen_size', return_value=(1920, 1080)), \
+             patch.object(desktop_control, 'screen_bounds', return_value=(0, 0, 1920, 1080)), \
              patch.object(desktop_control, 'click') as click:
             result = desktop_control.execute_action('desktop.click_text', {'label': 'Sakura'})
         self.assertTrue(result['ok'])

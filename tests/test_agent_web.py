@@ -141,9 +141,9 @@ class WebToolTests(unittest.TestCase):
         challenged = response('<html>Anomaly detected</html>', status=202)
         with patch('agent_web.requests.post', side_effect=[failure, challenged]) as post, \
                 patch('agent_web.requests.get', return_value=self.wiki()):
-            found = agent_web.search('resume format', credentials=('synthetic-key', 'gemini-2.0-flash'))
+            found = agent_web.search('resume format', credentials=('synthetic-key', 'gemini-flash-latest'))
         self.assertEqual(found['provider'], 'Wikipedia')
-        self.assertEqual(post.call_count, 2)
+        post.assert_called_once()  # Wikipedia succeeds before the scraper is needed.
 
     def test_empty_and_overlong_queries_are_refused(self):
         for query in ('', '   ', 'x' * 301):

@@ -297,7 +297,7 @@ class ReplyPathTests(unittest.TestCase):
         self.assertEqual(rows.index(role[0]), 1, 'the card row sits just under the identity row')
 
     def test_the_card_row_never_replaces_the_identity_row_or_its_rules(self):
-        from persona_grounding import GROUNDING_RULES
+        from persona_grounding import GROUNDING_RULES_FRIEND as GROUNDING_RULES
         llm = self.new_llm()
         llm.set_assistant_name('Haru')
         llm.persona_activate(self.open_store(llm)['id'])

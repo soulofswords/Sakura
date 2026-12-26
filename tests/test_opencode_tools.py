@@ -149,7 +149,7 @@ class InstalledProgramTests(unittest.TestCase):
         run = runtime.new_run('Refactor with OpenCode', str(root))
         action = runtime._prepare(run, 'opencode.run', {'task': 'read the readme and report its title'})
         self.assertEqual(action['bindings']['program']['program'], str(self.program.resolve()))
-        self.assertGreater(action['bindings']['program']['size'], 20 * 1024 * 1024)
+        self.assertEqual(action['bindings']['program']['size'], self.program.stat().st_size)  # npm may install a small launcher
         self.assertFalse(runtime._auto_allowed(action))
 
 

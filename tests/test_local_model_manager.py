@@ -24,7 +24,7 @@ class ModelManagerTests(unittest.TestCase):
         response=MagicMock();response.__enter__.return_value=response
         response.iter_lines.return_value=[json.dumps({'status':'success'}).encode()]
         show=MagicMock();show.json.return_value={'capabilities':['vision']}
-        with patch('local_model_manager.requests.post',side_effect=[response,show]),patch('local_model_manager.requests.delete') as delete:
+        with patch.object(manager,'_download_server',return_value='http://127.0.0.1:11434'),patch('local_model_manager.requests.post',side_effect=[response,show]),patch('local_model_manager.requests.delete') as delete:
             manager._pull('http://127.0.0.1:11434','gemma3:4b')
             self.assertTrue(manager.status()['vision']);self.assertFalse(manager.status()['running']);delete.assert_not_called()
 class RegistryTests(unittest.TestCase):

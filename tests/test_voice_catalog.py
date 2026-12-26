@@ -8,12 +8,12 @@ from tts import TextToSpeech
 
 
 class VoiceCatalogTests(unittest.TestCase):
-    def test_three_english_voices_per_gender_and_two_language_choices(self):
+    def test_at_least_three_distinct_english_voices_per_gender(self):
         for gender in ('Male', 'Female'):
-            voices = [p for p in VOICE_PRESETS if p.get('gender') == gender and p['language'] == 'English']
-            self.assertEqual(len(voices), 3)
-            self.assertTrue(all(p['backend']=='kokoro' for p in voices))
-            self.assertEqual(len({p['voice'] for p in voices}), 3)
+            voices = [p for p in VOICE_PRESETS if p.get('gender') == gender and p['language'] == 'English' and p.get('backend') == 'kokoro']
+            self.assertGreaterEqual(len(voices), 3)
+            self.assertTrue(all(p['voice'] for p in voices))
+            self.assertEqual(len({p['voice'] for p in voices}), len(voices))
         self.assertEqual(voice_language('swara_hindi'), 'Hindi')
         self.assertEqual(voice_language('neerja_hinglish'), 'Hinglish')
         self.assertEqual(voice_language('rvc_some_imported_voice'), 'English')

@@ -59,7 +59,8 @@ def test_build_ollama_env_vulkan_matrix():
     env = ollama_runtime.build_ollama_env(base, 'nvidia', vulkan_runner_present=True)
     assert 'OLLAMA_VULKAN' not in env
     # AMD/Intel/CPU get Vulkan when the runner ships.
-    for vendor in ('amd', 'intel', 'cpu'):
+    assert 'OLLAMA_VULKAN' not in ollama_runtime.build_ollama_env(base,'cpu',vulkan_runner_present=True)
+    for vendor in ('amd', 'intel'):
         env = ollama_runtime.build_ollama_env(base, vendor, vulkan_runner_present=True)
         assert env['OLLAMA_VULKAN'] == '1'
     # No Vulkan runner in the bundle: flag stays unset everywhere.

@@ -131,7 +131,7 @@ def test_starter_upgrade_keeps_existing_skill_and_installs_diary(tmp_path):
     profile_skills.save('custom','User authored instructions')
     with patch('agent_runtime.BASE_DIR',tmp_path),patch('agent_runtime.Connections',return_value=Connections(profile/'connections.json')):
         runtime=AgentRuntime()
-    assert (profile/'starter-skills-v5.json').exists()
+    assert (profile/'starter-skills-v6.json').exists()
     assert 'sakura-diary' in [item['name'] for item in runtime.skills.list()]
     assert runtime.skills.get('custom')['instructions']=='User authored instructions'
 

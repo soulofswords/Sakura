@@ -472,6 +472,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result['verification'],'verified')
     def test_reviewer_rejection_keeps_the_task_open_and_blocks_after_three_claims(self):
         model=Mock()
+        self.runtime.runs[self.run['id']]['auto_continue']=False
         for cycle in range(3):
             model._request_raw.side_effect=[
                 json.dumps({'done':True,'summary':'All set.'}),
@@ -485,12 +486,12 @@ class AgentTests(unittest.TestCase):
                 self.assertIn('three finish claims',result['summary'])
         second=model._request_raw.call_args_list[2].args[0][1]['content']
         self.assertIn('reviewer_feedback',json.loads(second))
-    def test_unusable_reviewer_reply_completes_with_an_honest_note(self):
+    def test_unusable_reviewer_reply_keeps_task_open(self):
         model=Mock();model._request_raw.side_effect=[
             json.dumps({'done':True,'summary':'Done.'}),'not json at all']
         result=self.runtime.plan(self.run['id'],model)
-        self.assertEqual(result['status'],'completed')
-        self.assertIn('not independently checked',result['verification'])
+        self.assertEqual(result['status'],'ready')
+        self.assertIn('not marked completed',result['summary'])
     def test_reviewer_is_not_called_for_future_work_claims(self):
         model=Mock();model._request_raw.return_value=json.dumps({'done':True,'summary':'Next step will generate it.'})
         self.runtime.plan(self.run['id'],model)
@@ -712,7 +713,7 @@ class RuntimeLimitsTests(unittest.TestCase):
     def test_only_tasks_waiting_on_a_click_block_a_new_one(self):
         self.fill('awaiting_approval')
         self.runtime.runs[next(iter(self.runtime.runs))]['status']='running'
-        with self.assertRaisesRegex(ValueError,'waiting for your approval'):
+        with self.assertRaisesRegex(ValueError,'All task slots are active'):
             self.runtime.new_run('Cannot start yet',str(self.root))
 
     def test_cancel_marks_the_step_record_not_only_the_action(self):

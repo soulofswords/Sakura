@@ -14,7 +14,8 @@ class PmxTextureSelectorTests(unittest.TestCase):
             folder.mkdir(parents=True)
             model = folder / 'one.pmx'
             model.write_bytes(b'original model bytes')
-            (folder / 'skin.png').write_bytes(b'texture')
+            from PIL import Image
+            Image.new('RGB',(4,4)).save(folder/'skin.png')
             mapping = folder / 'textures.json'
             mapping.write_text(json.dumps({'textures': {'old.png': 'skin.png'}, 'materials': {'two.pmx': {'0': {'diffuse': 'skin.png'}}}}))
             client = TestClient(app)

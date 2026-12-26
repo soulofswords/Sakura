@@ -201,7 +201,7 @@ class RuntimeTests(unittest.TestCase):
              patch.object(cf, 'fetch', side_effect=lambda url, record, dest: {'path': str(dest), 'bytes': 1024,
                                                                              'comfy_name': record['filename']}) as fetch:
             result = self.runtime._execute(action, self.run)
-        self.assertEqual(queue.call_args.args[1], action['bindings']['spec'])
+        self.assertEqual(queue.call_args.args[1], action['bindings'].get('graph') or cf.graph(action['bindings']['spec']))
         self.assertEqual(wait.call_args.args[1], 'abc123')
         self.assertTrue(release.called)
         self.assertEqual(Path(fetch.call_args.args[2]), target)
@@ -254,7 +254,7 @@ class StartTests(unittest.TestCase):
         self.assertEqual(action['bindings']['cwd']['path'], str(self.portable.resolve()))
 
     def test_a_folder_that_is_not_a_comfyui_install_is_refused(self):
-        with self.assertRaisesRegex(ValueError, 'not a ComfyUI portable folder'):
+        with patch.object(cf,'available',return_value=True), patch.object(cf,'installed_roots',return_value=[]), self.assertRaisesRegex(ValueError, 'not a ComfyUI portable folder'):
             self.runtime._prepare(self.run, 'comfy.start', {'folder': str(self.root)})
 
     def test_an_already_running_comfyui_is_not_started_twice(self):

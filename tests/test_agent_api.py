@@ -17,6 +17,8 @@ class AgentAPITests(unittest.TestCase):
         runtime=AgentRuntime(Connections(Path(self.folder.name)/'connections.json'));self.runtime=runtime
         patcher=patch('agent_api.runtime',runtime);patcher.start();self.addCleanup(patcher.stop)
         approval=patch('agent_api.native_confirm',return_value=True);self.native_approval=approval.start();self.addCleanup(approval.stop)
+        status=patch('agent_local_ai.local_ai.status',return_value={'loaded':'test-model','engine':'test'})
+        status.start();self.addCleanup(status.stop)
         app=FastAPI();app.include_router(agent_router(lambda:Mock()))
         self.client=TestClient(app,base_url='http://127.0.0.1:8790',client=('127.0.0.1',35000))
         self.token=re.search(r"const token='([^']+)'",self.client.get('/agent').text)[1]

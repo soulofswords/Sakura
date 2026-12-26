@@ -70,11 +70,11 @@ class ContextTests(unittest.TestCase):
                 self.assertEqual(llm._request_raw([{'role':'user','content':'{}'}],structured=True,planning=True),
                                  '{"tool":"files"},"reason":"earl')
             # Ordinary companion replies keep the short cap that makes them begin quickly.
-            success.json.return_value = {'message':{'content':'Sure.'}}
+            success.json.return_value = {'message':{'content':'{"answer":"Sure."}'}}
             with patch('llm.requests.post', return_value=success) as post:
                 llm._request_raw([{'role':'user','content':'hello'}])
             self.assertEqual(post.call_args.kwargs['json']['options']['num_predict'], 192)
-            self.assertNotIn('format', post.call_args.kwargs['json'])
+            self.assertEqual(post.call_args.kwargs['json']['format']['required'], ['answer'])
 
     def test_gemini_planning_requests_json_without_disabling_thinking(self):
         ok = Mock(status_code=200, ok=True, headers={})

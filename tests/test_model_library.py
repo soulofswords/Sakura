@@ -353,13 +353,16 @@ class ModelLibraryTests(unittest.TestCase):
         post.return_value.__enter__.return_value = Mock(status_code=200, json=lambda: {'ok': True})
         expired = {'url': 'https://library.example.com', 'token': 'old-' + 'd' * 32,
                    'refresh_token': 'old-' + 'e' * 32, 'expires_at': time.time() - 1}
-        with patch('agent_connections.secret_get', return_value=dict(expired)):
+        with patch('agent_connections.secret_get', return_value=dict(expired)), patch('model_library.requests.get') as guest:
+            guest.return_value.status_code=200
+            guest.return_value.__enter__.return_value.iter_content.return_value=[b'{"models":[]}']
             app = FastAPI()
             app.include_router(router(self.root / 'models', lambda request: True))
             with TestClient(app) as client:
                 response = client.get('/api/model-library/models')
-        self.assertEqual(400, response.status_code)
-        self.assertIn('Cannot read the library', response.json()['error'])
+        self.assertEqual(200, response.status_code, response.text)
+        post.assert_not_called()
+        self.assertNotIn('old-', str(guest.call_args))
         self.assertNotIn('without a session', response.text)
 
     def test_the_connection_reply_names_the_cloud_so_a_self_hosted_address_stands_out(self):

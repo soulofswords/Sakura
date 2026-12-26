@@ -5,6 +5,10 @@ from assistant_commands import run_command
 
 
 class SteamCommandsTests(unittest.TestCase):
+    def setUp(self):
+        games=patch('steam_commands.installed_games',return_value=[{'store':'steam','name':'Forza Horizon 6','library_name':'forzahorizon6_loader','url':'steam://rungameid/13725072842037395456'}])
+        games.start()
+        self.addCleanup(games.stop)
     def test_permission_required(self):
         with patch('steam_commands.subprocess.Popen') as launch:
             self.assertIn('Enable computer access', run_command('open steam', False))

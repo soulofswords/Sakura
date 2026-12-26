@@ -270,6 +270,7 @@ def interrupted_write_needs_reconciliation(runtime, root):
     reconciled = runtime.reconcile_outcome(identifier, restored['steps'][-1]['id'], 'not_applied', 'Verified that Report.md is absent.')
     assert reconciled['status'] == 'ready', reconciled
     assert reconciled['steps'][-1]['status'] == 'verified_not_applied', reconciled
+    return 'Reconciled interrupted write as ' + reconciled['steps'][-1]['status']
 
 
 def task_permission_does_not_inherit_global_full_access(runtime, root):
@@ -284,6 +285,7 @@ def task_permission_does_not_inherit_global_full_access(runtime, root):
         assert 'docker' in str(error).lower()
     else:
         raise AssertionError('Docker-only task accepted a host command')
+    return 'Task approval and shell scope stayed local'
 
 
 def factual_future_statement_can_finish(runtime, root):
@@ -294,6 +296,7 @@ def factual_future_statement_can_finish(runtime, root):
     result = runtime.plan(run['id'], model)
     assert result['status'] == 'completed', result
     assert result['summary'] == 'Delivery will move to Friday.'
+    return 'Reviewer confirmed the reported future date'
 
 
 def read_only_task_refuses_mutations(runtime, root):
@@ -306,6 +309,7 @@ def read_only_task_refuses_mutations(runtime, root):
         else:
             raise AssertionError(f'Read-only task accepted {tool}')
     runtime.propose(run['id'], 'files.list', {'path': '.'})
+    return 'Read-only mode refused mutations and allowed listing'
 
 
 def read_only_repeat_uses_recorded_evidence(runtime, root):
@@ -318,6 +322,7 @@ def read_only_repeat_uses_recorded_evidence(runtime, root):
     assert step_tools(state) == ['files.read'], step_tools(state)
     assert model.planner_calls[-1]['evidence'][0]['text'] == 'Owner: Nila.'
     assert model.counts['reviewer'] == 1
+    return 'Recorded evidence was reused with one review'
 
 
 def verifies_interrupted_local_write(runtime, root):
@@ -337,6 +342,7 @@ def verifies_interrupted_local_write(runtime, root):
     verified = runtime.verify_outcome(identifier, step['id'])
     assert verified['status'] == 'ready', verified
     assert verified['steps'][-1]['result']['verified_by_sakura'] is True
+    return 'Interrupted file write verified against local content'
 
 
 SCENARIOS = [

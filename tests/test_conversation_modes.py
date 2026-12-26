@@ -124,8 +124,8 @@ def test_teacher_appearance_repair_uses_real_ui_action_and_saved_mode():
 def test_friend_is_default_and_emotional_style_stays_grounded():
     from conversation_modes import instruction
     assert 'Selected conversation mode: Friend' in instruction(None)
-    assert 'empathy, curiosity, delight' in instruction('friend')
-    assert 'Never guilt the user' in instruction('friend')
+    assert 'warmth, gentle humour, curiosity or concern' in instruction('friend')
+    assert 'whether an action has actually succeeded' in instruction('friend')
     assert 'successful tool results' in instruction('teacher')
 
 
@@ -151,7 +151,7 @@ def test_agent_surface_style_never_routes_through_the_companion_panel():
         assert 'goal box' in agent
         for route in ('speaker icon','pencil icon','Texture remapping','return to Companion'):
             assert route not in agent
-    assert 'empathy, curiosity, delight' in instruction('friend',agent=True)
+    assert 'warmth, gentle humour, curiosity or concern' in instruction('friend',agent=True)
     assert 'successful tool results' in instruction('teacher',agent=True)
     assert 'whether an action has actually succeeded' in instruction('friend',agent=True)
     companion=instruction('friend')
@@ -183,51 +183,15 @@ def test_agent_surface_reaches_the_mode_instruction_built_for_a_reply(tmp_path):
     assert 'Texture remapping' in text
 
 
-def test_delivery_is_a_separate_axis_from_identity():
-    """Spiciness changes wording only. It must never reach the factual, permission or outcome
-    wording, and it must not rename who Sakura is."""
-    from conversation_modes import SPICE, instruction
-    for level in ('mild', 'flirty', 'bold'):
-        text = instruction('friend', spice=level)
-        assert 'Selected delivery: ' + level.title() in text
-        assert 'Selected conversation mode: Friend' in text
-        assert 'whether an action has' in text and 'never changes' in text
-    # A small local model loses the question inside a long style checklist, so each delivery
-    # clause is bounded rather than allowed to grow every time a level is touched.
-    assert max(len(clause) for clause in SPICE.values()) < 420
-
-
-def test_delivery_falls_back_to_mild_and_bold_still_refuses_invention():
-    from conversation_modes import instruction
-    for unset in (None, '', 'spicy', 7):
-        assert 'Selected delivery: Mild' in instruction('friend', spice=unset)
-    assert 'never treat a bold tone as permission to invent' in instruction('friend', spice='bold')
-    assert 'Selected delivery: Bold' in instruction('teacher', spice='bold', agent=True)
-
-
-def test_the_saved_delivery_level_reaches_the_prompt_of_a_real_reply(tmp_path):
-    model=LLM(tmp_path/'memory.json');model.provider='gemini'
-    assert model.delivery_spice=='mild'
-    for level,marker in (('bold','Selected delivery: Bold'),('mild','Selected delivery: Mild')):
-        model.delivery_spice=level
-        with patch.object(model,'_request_gemini',return_value='Hello.') as call:
-            model._request_raw([{'role':'user','content':'Were you flirting with me?'}])
-        text=' '.join(m['content'] for m in call.call_args.args[0] if m['role']=='system')
-        assert marker in text
-
-
-def test_settings_route_validates_and_applies_the_delivery_level(tmp_path):
-    import tempfile, app
+@pytest.mark.parametrize("legacy", ["mild","bold","flirty","saucy"])
+def test_removed_delivery_settings_cannot_override_conversation_mode(legacy):
+    import app
     from local_client import TestClient
-    with tempfile.TemporaryDirectory() as folder,patch.object(app,'SETTINGS_FILE',Path(folder)/'settings.json'):
-        model=Mock();model.delivery_spice='mild'
-        with patch.object(app,'llm',model),patch.object(app,'tts',None):
-            client=TestClient(app.app)
-            assert client.post('/api/settings',json={'delivery_spice':'saucy'}).status_code==400
-            response=client.post('/api/settings',json={'delivery_spice':'flirty'})
-            assert response.status_code==200,response.text
-            assert response.json()['settings']['delivery_spice']=='flirty'
-            assert model.delivery_spice=='flirty'
+    with patch.object(app, 'save_settings') as save:
+        response = TestClient(app.app).post('/api/settings',json={'delivery_spice':legacy})
+        assert response.status_code == 400
+        assert 'removed' in response.text
+        save.assert_not_called()
 
 
 @pytest.mark.parametrize('ask',['what was I working on?','Where did I leave off','show my recent tasks',

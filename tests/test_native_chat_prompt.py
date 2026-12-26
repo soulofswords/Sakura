@@ -4,6 +4,7 @@ from native_chat_prompt import compact_chat_messages
 
 def test_compaction_retains_conversation_evidence_and_independent_instructions():
     persona=(Path(__file__).resolve().parents[1]/'personality/sakura.txt').read_text(encoding='utf-8')
+    persona = persona.splitlines()[0]+'\n[CONSTITUTION]\n'+persona+'\n[OPERATIONAL HONESTY]'
     messages=[{'role':'system','content':persona},
               {'role':'system','content':'Current PC clock: Tuesday, 27 October 2026.'},
               {'role':'system','content':'Selected speech language: Hindi. Reply in Hindi only.'},

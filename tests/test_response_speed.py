@@ -55,7 +55,7 @@ class ResponseTests(unittest.TestCase):
             tts.speak_to_file_async.assert_not_awaited()
             speech=TestClient(app.app).post('/api/tts/speak',json={'text':'Hello'})
             self.assertEqual(speech.json()['audio'],'/audio/sample.mp3')
-            tts.speak_to_file_async.assert_awaited_once_with('Hello')
+            tts.speak_to_file_async.assert_awaited_once_with('Hello', emotion='casual_neutral')
 
     def test_clear_cannot_be_undone_by_background_summary(self):
         with tempfile.TemporaryDirectory() as folder:

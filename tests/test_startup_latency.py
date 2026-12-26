@@ -11,7 +11,7 @@ import app
 async def test_desktop_serves_window_before_slow_local_runtime(monkeypatch):
     release=threading.Event();entered=threading.Event()
     model=Mock(provider='ollama',persist_memory=False)
-    def configure(*args):entered.set();release.wait(5)
+    def configure(*args, **kwargs):entered.set();release.wait(5)
     model.configure_local.side_effect=configure
     cfg=app.get_settings();cfg.update(llm_provider='ollama',phone_link_enabled=False,vtuber_tracking_only=False,selected_voice='kokoro_af_heart')
     monkeypatch.setenv('SAKURA_DESKTOP','1');monkeypatch.delenv('SAKURA_START_MODE',raising=False)

@@ -32,6 +32,7 @@ def test_friend_never_creates_tasks_and_calendar_uses_existing_handler(tmp_path)
 
 def test_workspace_question_does_not_run_anything(tmp_path):
     runtime=runtime_at(tmp_path);bridge=TeacherAgentChat(runtime);model=Mock()
+    bridge.default_workspace=lambda cfg: None
     result=bridge.handle('Make a trading app',{'conversation_mode':'teacher'},model,{})
     assert 'Which folder' in result['reply'];assert runtime.states()==[];model._request_raw.assert_not_called()
 

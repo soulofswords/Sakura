@@ -146,7 +146,8 @@ class StoreTests(unittest.TestCase):
         with patch.object(memory_vectors, 'MAX_MEMORIES', 3):
             for index in range(4):
                 self.store.remember(fact('Note number %d mentions the topic.' % index))
-        self.assertEqual(self.store.stats()['memories'], 3)
+        self.assertEqual(self.store.stats()['live_count'], 3)
+        self.assertEqual(self.store.stats()['memories'], 4)
 
     def test_forgetting_a_topic_removes_only_records_holding_every_word(self):
         self.store.remember(fact('My birthday is in June.'))
