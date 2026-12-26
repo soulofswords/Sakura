@@ -79,7 +79,7 @@ class LocalFallbackTests(unittest.TestCase):
             llm = LLM(Path(folder) / 'memory.json')
             tags = Mock()
             tags.json.return_value = {'models': [{'name': 'llama3.2:3b'}]}
-            with patch.object(app, 'llm', llm), patch('llm.requests.get', return_value=tags), patch('llm.requests.post'):
+            with patch.object(app, 'llm', llm), patch('ollama_runtime.ensure_default_server',return_value=True), patch('llm.requests.get', return_value=tags), patch('llm.requests.post'):
                 client = TestClient(app.app)
                 self.assertEqual(client.post('/api/settings', json={'gemini_fallback_enabled': True}).status_code, 400)
                 response = client.post('/api/settings', json={'ollama_model': 'llama3.2:3b', 'ollama_context': 2048, 'local_timeout': 8})
@@ -118,7 +118,7 @@ class LocalFallbackTests(unittest.TestCase):
             llm = LLM(Path(folder) / 'memory.json')
             llm.configure_provider('ollama', api_key='synthetic-key')
             llm.configure_local('llama3.2:3b', fallback=True)
-            with patch.object(app, 'llm', llm), patch.object(llm, 'is_available', return_value=False), patch.object(llm, 'test_gemini_connection', return_value='Connected') as check:
+            with patch.object(app, 'llm', llm), patch.object(llm, 'is_available', return_value=False), patch.object(llm, 'test_fallback_connection', return_value='Gemini') as check:
                 response = TestClient(app.app).post('/api/llm/test')
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('Gemini fallback is ready', response.json()['message'])

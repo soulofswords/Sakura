@@ -32,6 +32,9 @@ def inspect_image(file):
             header = stream.read(29)
         extension = file.suffix.lower()
         is_bitmap = header.startswith(b'BM')
+        # PMX sphere maps often carry PNG bytes under the .spa or .sph suffix.
+        if extension in {'.sph', '.spa'} and header.startswith(b'\x89PNG\r\n\x1a\n'):
+            extension = '.png'
         if not is_bitmap and extension not in TEXTURE_EXTENSIONS - {'.sph', '.spa'}:
             return {'status': 'invalid', 'message': 'This format is unsupported by the PMX renderer.'}
         if extension == '.png' and not is_bitmap:

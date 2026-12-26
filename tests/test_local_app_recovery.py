@@ -44,7 +44,7 @@ def test_full_access_relaunches_then_verifies_repaired_url(tmp_path):
         action('local_app.open',{'url':'http://127.0.0.1:4173/'}),
         action('shell.serve',{'command':'npm run dev -- --host 127.0.0.1 --port 4174 --strictPort'}),
         action('local_app.open',{'url':'http://127.0.0.1:4174/'}),
-        json.dumps({'done':True,'summary':'The repaired app responds on http://127.0.0.1:4174/.'})]
+        json.dumps({'done':True,'summary':'The repaired app responds on http://127.0.0.1:4174/.'}),json.dumps({'verified':True,'reason':'Local URL returned HTTP 200.'})]
     with patch('local_serve_tools.open_when_ready',side_effect=[{'ok':False,'opened':False},{'ok':True,'opened':True,'status':200,'url':'http://127.0.0.1:4174/'}]),patch('local_serve_tools.start_detached',return_value={'ok':True,'log':str(log),'pid':1234}) as start:
         result=runtime.plan(run['id'],model)
     start.assert_called_once()

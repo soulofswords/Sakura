@@ -9,12 +9,17 @@ import pmx_editor
 class EditorTests(unittest.TestCase):
     def test_existing_model_passed_as_single_argument(self):
         path = 'pmx/Miku universe/Miku/Miku-Elegant Princess/Miku-Elegant Princess.pmx'
-        with patch('pmx_editor.subprocess.Popen') as spawn:
-            self.assertTrue(pmx_editor.open_model(path)['opened'])
+        with tempfile.TemporaryDirectory() as tmp, patch('pmx_editor.subprocess.Popen') as spawn:
+            root = Path(tmp).resolve()
+            (root/path).parent.mkdir(parents=True)
+            (root/path).write_bytes(b'PMX ')
+            editor = root/'PmxEditor.exe'
+            editor.touch()
+            self.assertTrue(pmx_editor.open_model(path, editor, model_root=root)['opened'])
             command = spawn.call_args.args[0]
             self.assertEqual(len(command), 2)
-            self.assertEqual(command[1], str(pmx_editor.model_file(path)))
-            self.assertEqual(spawn.call_args.kwargs['cwd'], str(pmx_editor.EDITOR.parent))
+            self.assertEqual(command[1], str(root/path))
+            self.assertEqual(spawn.call_args.kwargs['cwd'], str(root))
 
     def test_invalid_paths_rejected(self):
         for path in ['../../desktop.py', 'vrm/nonexistent.vrm', '', '../tools/pmx-editor/PmxEditor.exe']:

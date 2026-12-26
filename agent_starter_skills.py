@@ -73,12 +73,14 @@ REFRESH={'computer-use'}
 
 
 def install(skills):
-    existing={item['name'] for item in skills.list()}
+    existing={item['name']:item['instructions'] for item in skills.list()}
     added=[]
     for name,(title,requirements,procedure) in PACK.items():
         if name in existing and name in REFRESH:
             # A starter skill whose procedure names tools that changed gains the current text;
             # everything the owner edited in the others is left exactly as it is.
+            if existing[name] == (COMMON + '\n\n' + procedure).strip():
+                continue
             skills.update(name, COMMON + '\n\n' + procedure)
             added.append(name)
             continue

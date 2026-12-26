@@ -288,7 +288,7 @@ def switch_voice(preset_id):
         llm.reply_language = language
     if tts:
         tts.set_voice_preset(selected, updated.get('tts_pitch'), updated.get('tts_rate'))
-        tts.avatar_voice_mode = updated['avatar_voice_mode']
+        tts.avatar_voice_mode = updated.get('avatar_voice_mode', 'preset')
         # A Kokoro or Windows voice needs no RVC worker; leaving it running would hold the GPU.
         from rvc_manager import stop_rvc_service
         stop_rvc_service()
@@ -1814,6 +1814,8 @@ async def diagnose_pmx_textures(payload: dict):
             if type(index) is not int or not 0 <= index < 4096 or slot not in {'diffuse', 'sphere', 'toon'} or not isinstance(reference, str) or len(reference) > 1024:
                 raise ValueError('Choose valid texture slots.')
             reference = reference.replace('\\', '/')
+            if reference.startswith('/') or ':' in reference or '..' in reference.split('/'):
+                raise ValueError('Texture paths must stay inside the model package.')
             result = {'material': index, 'slot': slot, 'reference': reference}
             try:
                 candidate = package_path(package.parent, reference)

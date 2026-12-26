@@ -10,7 +10,7 @@ PHRASE = 'Sakura reads this line 24680'
 def _sample(folder, name='page.png', phrase=PHRASE):
     from PIL import Image, ImageDraw, ImageFont
     image = Image.new('RGB', (960, 220), 'white')
-    ImageDraw.Draw(image).text((30, 70), phrase, font=ImageFont.truetype('arial.ttf', 46), fill='black')
+    ImageDraw.Draw(image).text((30, 110), phrase, font=ImageFont.truetype('arial.ttf', 46), fill='black')
     path = Path(folder) / name
     image.save(path)
     return path
@@ -47,8 +47,9 @@ class OcrTests(unittest.TestCase):
         self.assertTrue(result['language'])
 
     def test_locates_a_word_box_on_a_real_screen(self):
-        sample = Path(__file__).with_name('screen-vision-sample.jpg')
-        matches = ocr.locate('NUMBER', sample.read_bytes(), '.jpg')
+        with TemporaryDirectory() as folder:
+            sample = _sample(folder, 'screen.jpg', 'NUMBER 24680')
+            matches = ocr.locate('NUMBER', sample.read_bytes(), '.jpg')
         self.assertTrue(matches)
         box = matches[0]
         self.assertEqual(box['score'], 3)

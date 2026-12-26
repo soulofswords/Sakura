@@ -6,7 +6,8 @@ class LibraryTests(unittest.TestCase):
  def test_installed_library_discovery(self):
   with tempfile.TemporaryDirectory() as folder:
    root=Path(folder);steam=root/'Steam';apps=steam/'steamapps';apps.mkdir(parents=True)
-   (apps/'appmanifest_42.acf').write_text('"appid" "42"\n"name" "Test Racer"')
+   (apps/'appmanifest_42.acf').write_text('"appid" "42"\n"name" "Test Racer"\n"installdir" "Test Racer"')
+   (apps/'common/Test Racer').mkdir(parents=True)
    epic=root/'Epic/EpicGamesLauncher/Data/Manifests';epic.mkdir(parents=True)
    (epic/'test.item').write_text(json.dumps({'AppName':'TestEpic','DisplayName':'Test Adventure','InstallLocation':str(root)}))
    with patch.object(commands,'steam_executable',return_value=steam/'steam.exe'),patch.dict('os.environ',{'PROGRAMDATA':folder}):

@@ -24,7 +24,7 @@ def _secret_dir():
     base = os.environ.get('LOCALAPPDATA') or os.environ.get('XDG_CONFIG_HOME')
     if not base:
         base = os.path.join(os.path.expanduser('~'), '.local', 'share')
-    return Path(base) / 'Sakura' / 'secrets'
+    return (Path(base) / 'Sakura' / 'secrets').resolve()
 
 
 SECRET_DIR = _secret_dir()
@@ -42,11 +42,11 @@ def _prepare():
     with _cloud_lock:
         if _prepared:
             return
-        _prepared = True
         try:
             SECRET_DIR.mkdir(parents=True, exist_ok=True)
         except OSError:
             return
+        _prepared = True
         for old, new in ((BASE_DIR / '.gemini-key.bin', KEY_FILE),
                          (BASE_DIR / '.cloud-keys.bin', CLOUD_KEY_FILE)):
             try:
@@ -60,6 +60,24 @@ def _prepare():
                 old.unlink(missing_ok=True)
             except OSError:
                 continue
+
+
+def _store_encrypted(target, encrypted):
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(encrypted)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _cloud_slot(provider,endpoint=''):
@@ -85,8 +103,7 @@ def set_cloud_key(provider,key,endpoint=''):
         data=json.loads(_crypt(CLOUD_KEY_FILE.read_bytes(),decrypt=True).decode('utf-8')) if CLOUD_KEY_FILE.exists() else {}
         if key:data[slot]=key
         else:data.pop(slot,None)
-        temporary=CLOUD_KEY_FILE.with_suffix('.tmp')
-        temporary.write_bytes(_crypt(json.dumps(data).encode('utf-8')));temporary.replace(CLOUD_KEY_FILE)
+        _store_encrypted(CLOUD_KEY_FILE, _crypt(json.dumps(data).encode('utf-8')))
 
 def _mac_keyring():
     # Explicit Apple Keychain backend, never a plaintext fallback backend.
@@ -158,6 +175,4 @@ def set_gemini_key(key):
     if not key:
         KEY_FILE.unlink(missing_ok=True)
         return
-    temporary = KEY_FILE.with_suffix(".tmp")
-    temporary.write_bytes(_crypt(key.encode("utf-8")))
-    temporary.replace(KEY_FILE)
+    _store_encrypted(KEY_FILE, _crypt(key.encode("utf-8")))

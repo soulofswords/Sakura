@@ -2284,7 +2284,7 @@ class AgentRuntime:
         if value.get('done') is True:
             summary=str(value.get('summary',''))[:5000]
             self.trace.record('plan',identifier,done=True,chars=len(summary))
-            if re.search(r'\b(?:I|we)\s+(?:will|am going to|are going to|need to|must)\b|\b(?:my|our|the) next step (?:is|will be)\b',summary,re.I):
+            if re.search(r'\b(?:I|we)\s+(?:will|am going to|are going to|need to|must)\b|\b(?:(?:my|our|the) )?next step (?:is|will)\b|^\s*proceeding to\s+\w+',summary,re.I):
                 summary='The planner described more work but did not choose a supported action. Nothing else was run. Use Manual tool proposal or adjust the goal.'
                 self.trace.record('plan',identifier,done=False,rewrite=True)
             else:

@@ -38,7 +38,8 @@ class GoogleCalendarTests(unittest.TestCase):
         self.assertEqual(query['scope'], [SCOPE])
         self.assertEqual(query['code_challenge_method'], ['S256'])
         self.assertEqual(query['code_challenge'], [_b64url(hashlib.sha256(verifier.encode('ascii')).digest())])
-        self.assertEqual(query['prompt'], ['select_account consent'])
+        self.assertEqual(len(query['prompt']), 1)
+        self.assertCountEqual(query['prompt'][0].split(), ['select_account', 'consent'])
         self.assertNotIn('test-secret', url)
         response = Mock(status_code=200)
         response.json.return_value = {'access_token': 'short-token', 'refresh_token': 'long-token',

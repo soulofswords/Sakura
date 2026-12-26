@@ -28,7 +28,7 @@ def compact_chat_messages(messages):
             # of answering. Only compact our own template, preserving profile and tool rules.
             from conversation_modes import FRIEND
             row['content']=text.replace(FRIEND,
-                'Answer the latest question directly in one to three short, natural sentences. '
+                'Selected conversation mode: Friend. Answer the latest question directly in one to three short, natural sentences. '
                 'Use a friendly conversational tone. An optional bracketed emotion can precede speech. '
                 'Do not narrate actions, repeat instructions, invent facts or claim unverified actions. '
                 'Respect the supplied evidence, user preferences and corrections.',1)

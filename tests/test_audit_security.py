@@ -23,7 +23,7 @@ def test_messaging_webhook_exception_stays_inert_without_provider_secrets():
         assert client.get('/api/messaging/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1',headers=headers).status_code==403
     # The exemption is path-exact: a foreign Host still cannot reach it, and neighbours keep the guard.
     spoofed=TestClient(app.app,base_url='http://rebind.example:8766').post('/api/messaging/whatsapp/webhook',json={})
-    assert spoofed.status_code==403 and 'Only this computer' in spoofed.text
+    assert spoofed.status_code==403 and 'Webhook delivery refused' in spoofed.text
     assert client.post('/api/agent/tasks',json={'goal':'x','workspace':'.'},headers={'origin':'https://evil.example'}).status_code==403
     assert client.get('/api/settings',headers={'host':'rebind.example'}).status_code==403
 

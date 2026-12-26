@@ -32,7 +32,7 @@ def test_only_explicit_success_grants_exact_session_permission(setup,tmp_path):
     other=tmp_path/'other';other.mkdir()
     moved=runtime._prepare(run,'shell.run',{'command':'Write-Output hello','cwd':str(other)})
     assert not runtime.permissions.allows(moved)
-    assert AgentRuntime(Connections(tmp_path/'connections.json')).permissions.list()==[]
+    assert AgentRuntime(Connections(tmp_path/'connections.json')).permissions.allows(exact)
     permission=runtime.permissions.list()[0]
     runtime.permissions.revoke(permission['id'])
     assert not runtime.permissions.allows(exact)
@@ -41,7 +41,7 @@ def test_only_explicit_success_grants_exact_session_permission(setup,tmp_path):
 def test_planner_reuses_only_matching_permission(setup):
     runtime,run=setup
     approve_command(runtime,run)
-    model=Mock();model._request_raw.side_effect=[json.dumps({'tool':'shell.run','arguments':{'command':'Write-Output hello'}}),json.dumps({'done':True,'summary':'Verified output.'})]
+    model=Mock();model._request_raw.side_effect=[json.dumps({'tool':'shell.run','arguments':{'command':'Write-Output hello'}}),json.dumps({'done':True,'summary':'Verified output.'}),json.dumps({'verified':True,'reason':'Verified shell result.'})]
     with patch('agent_runtime.run_process',return_value={'ok':True}) as execute:
         result=runtime.plan(run['id'],model)
     execute.assert_called_once()

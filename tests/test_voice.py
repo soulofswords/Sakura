@@ -12,7 +12,7 @@ from config import VOICE_PRESETS
 PRESETS=[p for p in VOICE_PRESETS if p['voice']!='rvc']
 def voice():
     tts=TextToSpeech.__new__(TextToSpeech)
-    tts.backend='kokoro';tts.rvc_model=None;tts.rvc_index=None
+    tts.avatar_voice_mode='manual';tts.backend='kokoro';tts.rvc_model=None;tts.rvc_index=None
     tts.rvc_pitch=0;tts.rvc_index_rate=0.75
     tts.set_voice_preset(PRESETS[0]['id'])
     return tts
@@ -55,7 +55,7 @@ class VoiceTests(unittest.TestCase):
                 used.append(snapshot.current_voice);return 'sample.mp3'
             with patch.object(TextToSpeech,'_generate_kokoro_async',generate):
                 task=asyncio.create_task(tts.speak_to_file_async('hello'))
-                await entered.wait();tts.set_voice_preset(PRESETS[1]['id']);release.set();await task
+                await asyncio.wait_for(entered.wait(), 2);tts.set_voice_preset(PRESETS[1]['id']);release.set();await task
                 self.assertEqual(used,[PRESETS[0]['voice']]*2)
                 self.assertEqual(tts.current_voice,PRESETS[1]['voice'])
         asyncio.run(scenario())
@@ -67,7 +67,7 @@ class VoiceTests(unittest.TestCase):
                 entered.set();await release.wait();return 'sample.mp3'
             with patch.object(app,'tts',active),patch.object(TextToSpeech,'_generate_kokoro_async',generate):
                 task=asyncio.create_task(app.test_tts_voice({'voice':PRESETS[0]['id']}))
-                await entered.wait();active.set_voice_preset(PRESETS[1]['id']);release.set();await task
+                await asyncio.wait_for(entered.wait(), 2);active.set_voice_preset(PRESETS[1]['id']);release.set();await task
                 self.assertEqual(active.current_voice,PRESETS[1]['voice'])
         asyncio.run(scenario())
 

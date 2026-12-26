@@ -12,6 +12,8 @@ class ParallelModel:
     provider='ollama';model='qwen3:8b'
     def __init__(self,barrier,write=False):self.barrier=barrier;self.write=write
     def _request_raw(self,messages,**kwargs):
+        if 'claimed-finished task' in messages[0]['content']:
+            return json.dumps({'verified':True,'reason':'Independent read task verified.'})
         self.barrier.wait(timeout=5)
         context=json.loads(messages[1]['content'])
         assert context['steps_done']==[]

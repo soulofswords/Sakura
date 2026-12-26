@@ -25,9 +25,14 @@ class StartupModeTests(unittest.TestCase):
              patch.object(app, 'sync_selected_rvc_service', new_callable=AsyncMock), \
              patch('rvc_manager.stop_rvc_service'), patch('youtube_chat.chat.stop'), \
              patch('ollama_runtime.stop'):
-            with TestClient(app.app) as client:
+            from local_api_security import DESKTOP_TOKEN
+            with TestClient(app.app,client=('127.0.0.1',4000),headers={'x-sakura-desktop':DESKTOP_TOKEN}) as client:
                 self.assertEqual(client.get('/api/tracking/mode').json()['tracking_only'], tracking)
                 self.assertEqual(client.get('/api/tracking/mode').json()['startup_mode'], mode)
+                if mode == 'local':
+                    async def wait_for_setup():
+                        await asyncio.wait_for(app.app.state.local_setup, 10)
+                    client.portal.call(wait_for_setup)
                 self.assertEqual(model.configure_local.call_count, 1 if mode=='local' else 0)
                 model.warmup.assert_not_called()
                 self.assertIsNone(app.app.state.llm_warmup,
