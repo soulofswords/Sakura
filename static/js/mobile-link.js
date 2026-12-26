@@ -1,4 +1,4 @@
-import HeadPoseFilter from './head-pose-filter.js?v=1';
+import HeadPoseFilter from './head-pose-filter.js?v=adaptive1112';
 export function installMobileLink(getViewer,getTracker,onReply,openSettings){
     const toggle=document.getElementById('phone-link-enabled'),status=document.getElementById('phone-link-status');
     let enabled=false,phoneConnected=false,busy=false,remote=false,remoteKind='',filter=new HeadPoseFilter(),lastState=0,lastRemoteFrame=0,panelRevision=0,lastPanelRead=0;

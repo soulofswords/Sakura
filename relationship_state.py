@@ -76,8 +76,8 @@ class Relationship:
         except (OSError,ValueError):pass
         return copy.deepcopy(DEFAULT)
 
-    def _save(self,state):
-        atomic_text(self.path,json.dumps(state,ensure_ascii=False))
+    def _save(self,state,*,durable=True):
+        atomic_text(self.path,json.dumps(state,ensure_ascii=False),durable=durable)
 
     def configure(self,enabled):
         if type(enabled) is not bool:raise ValueError('Relationship adaptation needs true or false.')
@@ -108,7 +108,8 @@ class Relationship:
                 state['boundary']=_clamp(base+0.45,0.0,1.0);state['boundary_at']=moment
             signals=state['signals']
             signals['warm_up']+=warm_up;signals['warm_down']+=warm_down;signals['boundary']+=boundary
-            self._save(state)
+            # Turn counters can use OS buffering. Settings still require a disk flush.
+            self._save(state,durable=False)
         return {'warm_up':warm_up,'warm_down':warm_down,'boundary':boundary,'turns':state['turns']}
 
     def axes(self,now=None):

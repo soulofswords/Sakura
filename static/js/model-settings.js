@@ -1,12 +1,16 @@
 import {installPmxAppearance} from './pmx-render-controls.js?v=3';
 import {ModelMaterials,storedRemap} from './model-materials.js?v=pmx-colour4';
 import {installColorDial} from './color-dial.js?v=assistant69';
-import {installMouthSettings} from './mouth-settings.js?v=audio-route5';
+import {installMouthSettings} from './mouth-settings.js?v=storage1106';
 import {installLive2DFaceMapping} from './live2d-face-mapping.js?v=2';
 import {installBoneSettings} from './model-bones.js?v=persistent5';
 import {installTextureDiagnostics} from './texture-diagnostics.js?v=reference-generic8';
 import {tintEdit,opacityEdit} from './part-appearance.js?v=1';
 import {installMaterialExpressions} from './material-expressions.js?v=1';
+import {installParameterSettings} from './parameter-settings.js?v=audit1112';
+import {installEffectsSettings} from './effects-settings.js?v=smooth1112';
+import {installMotionRecorder} from './motion-recorder.js?v=motion2';
+import {installArtmeshGroups} from './artmesh-groups.js?v=groups1';
 
 export function installModelSettings(getViewer,getModelKey,refreshPmx,getMic,reloadModel) {
     const zoom=document.getElementById('model-settings-zoom');
@@ -32,6 +36,10 @@ export function installModelSettings(getViewer,getModelKey,refreshPmx,getMic,rel
     if(backgroundPicker)installColorDial(backgroundPicker,document.getElementById('obs-background-dial'));
     const mouth=installMouthSettings(getViewer,getModelKey,getMic);
     const faceMapping=installLive2DFaceMapping(getViewer,getModelKey);
+    const parameters=installParameterSettings(getViewer);
+    const effects=installEffectsSettings(getViewer);
+    const motion=installMotionRecorder(getViewer);
+    const groups=installArtmeshGroups(getViewer);
     const panel=document.getElementById('expression-modal'),status=document.getElementById('model-material-status');
     const part=document.getElementById('model-color-part'),texture=document.getElementById('model-remap-part');
     const picker=document.getElementById('model-color'),strength=document.getElementById('model-color-strength');
@@ -43,6 +51,28 @@ export function installModelSettings(getViewer,getModelKey,refreshPmx,getMic,rel
     let controller=null,root=null,modelKey='',revision=0,activeTab='coloring',busy=false;
     const storageKey=()=> 'sakura_model_colors:'+modelKey;
     const saveColors=()=>localStorage.setItem(storageKey(),JSON.stringify(controller.colors));
+    document.getElementById('model-appearance-export').onclick=async()=>{
+        if(!controller||!modelKey||busy){status.textContent='Load a model before exporting its appearance.';return;}
+        const button=document.getElementById('model-appearance-export');button.disabled=true;
+        try{
+            const viewer=getViewer();
+            const normalized=String(modelKey).replace(/^\/models\//,'').replace(/\\/g,'/');
+            const modelUrl=/^https?:\/\//i.test(normalized)?normalized:'/models/'+normalized.split('/').map(encodeURIComponent).join('/');
+            const response=await fetch(modelUrl,{credentials:'same-origin',cache:'no-store'});
+            if(!response.ok)throw Error('Could not read the current model file for identity verification.');
+            const bytes=await response.arrayBuffer();
+            const {createAppearanceExport,sha256Hex}=await import('./model-appearance-export.js?v=1');
+            const type=viewer?.live2d?'Live2D':/\.vrm(?:[?#]|$)/i.test(modelUrl)?'VRM':'PMX';
+            const pkg=await createAppearanceExport({modelKey,modelType:type,modelSha256:await sha256Hex(bytes),colors:controller.colors,
+                colorEntries:controller.colorTargets(),remapEntries:controller.remapTargets(),
+                loadTexture:(id)=>storedRemap(modelKey,id)});
+            const blob=new Blob([JSON.stringify(pkg,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob);
+            const link=document.createElement('a');link.href=url;link.download=(String(modelKey).split(/[\\/]/).pop()||'model').replace(/\.[^.]+$/,'')+'.sakura-appearance.json';
+            document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+            status.textContent='Appearance package exported. In Unity, open Model Settings → Texture coloring and import this file.';
+        }catch(error){status.textContent=error.message||'Appearance export failed.';}
+        finally{button.disabled=false;}
+    };
     const editMode=document.createElement('select');editMode.id='model-part-edit-mode';editMode.setAttribute('aria-label','Choose what to change on the selected part');
     editMode.add(new Option('Change color','color'));editMode.add(new Option('Change transparency','transparency'));
     const modeLabel=document.createElement('label');modeLabel.className='companion-part-edit-mode';modeLabel.htmlFor=editMode.id;modeLabel.append(document.createTextNode('What would you like to change?'),editMode);
@@ -57,6 +87,7 @@ export function installModelSettings(getViewer,getModelKey,refreshPmx,getMic,rel
     editMode.onchange=()=>{syncEditMode();updateColor();};
     new MutationObserver(syncEditMode).observe(document.body,{attributes:true,attributeFilter:['class']});
     const tab=name=>{
+        if((name==='parameters'||name==='motion')&&!getViewer()?.live2d)name='coloring';
         activeTab=name;
         document.querySelectorAll('[data-model-tab]').forEach(button=>{const selected=button.dataset.modelTab===name;button.classList.toggle('active',selected);button.setAttribute('aria-selected',String(selected));});
         document.querySelectorAll('[data-model-panel]').forEach(section=>section.hidden=section.dataset.modelPanel!==name);
@@ -73,7 +104,15 @@ export function installModelSettings(getViewer,getModelKey,refreshPmx,getMic,rel
         textureDiagnostics.refresh();
         void appearance.refresh();
         const viewer=getViewer(),identity=viewer?.live2d||viewer?.model,key=getModelKey();
+        document.querySelector('[data-model-tab="parameters"]').hidden=!viewer?.live2d;
+        document.querySelector('[data-model-tab="effects"]').hidden=false;
+        document.querySelector('[data-model-tab="motion"]').hidden=!viewer?.live2d;
+        if(!viewer?.live2d&&(activeTab==='parameters'||activeTab==='motion'))tab('coloring');
         faceMapping.refresh();
+        parameters.refresh();
+        effects.refresh();
+        motion.refresh();
+        groups.refresh();
         document.querySelector('[data-model-tab="mouth"]').hidden=false;
         if(!identity){status.textContent='Load a model to customize its appearance.';return;}
         if(root!==identity||key!==modelKey){

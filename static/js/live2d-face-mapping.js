@@ -49,7 +49,7 @@ export function applyFaceMappings(live,signals,mapping,active){
     live._faceSignalParameters.clear();
     for(const [id,value]of parameters){const index=core.getParameterIndex(id);if(index<0)continue;live._faceSignalParameters.add(id);
         const min=core.getParameterMinimumValue?.(index)??0,max=core.getParameterMaximumValue?.(index)??1,neutral=core.getParameterDefaultValue?.(index)??0;
-        core.setParameterValueById(id,Math.max(min,Math.min(max,neutral+(max-neutral)*value)));
+        core.setParameterValueById(id,Math.max(min,Math.min(max,neutral+(max-neutral)*(live.tune?.(id,value)??value))));
     }
     for(const name of live._faceSignalExpressions){if(!expressions.has('expression:'+name)&&!live.owner.manualExpressions?.has(name))live.removeExpression(name);}
     live._faceSignalExpressions.clear();

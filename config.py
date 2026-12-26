@@ -16,6 +16,38 @@ if hasattr(sys.stdout, 'reconfigure'):
 # ──────────────────────── Paths ────────────────────────
 BASE_DIR = Path(__file__).parent
 AUDIO_DIR = BASE_DIR / "audio"
+
+def _desktop_audio_cache(default):
+    """Keep transient playback off the HDD in a provisioned Companion installation."""
+    import os, hashlib
+    if (sys.platform != 'win32' or os.getenv('SAKURA_DESKTOP') != '1'
+            or not os.getenv('LOCALAPPDATA') or not (BASE_DIR / 'use-ssd-cache.flag').is_file()):
+        return default
+    key = hashlib.sha256(str(BASE_DIR).casefold().encode('utf8')).hexdigest()[:16]
+    cache = Path(os.environ['LOCALAPPDATA']) / 'SakuraFastCache' / ('playback-' + key)
+    try:
+        cache.mkdir(exist_ok=True)
+        if cache.is_symlink() or cache.is_junction():
+            return default
+        import tempfile
+        with tempfile.TemporaryFile(dir=cache):
+            pass
+        # Only expire Kokoro clips in this installation's disposable SSD cache.
+        import time, re
+        cutoff = time.time() - 86400
+        for clip in cache.glob('response_kokoro_*.wav'):
+            if re.fullmatch(r'response_kokoro_[0-9a-f]{32}\.wav', clip.name):
+                try:
+                    if not clip.is_symlink() and clip.stat().st_mtime < cutoff:
+                        clip.unlink()
+                except OSError:
+                    pass
+        return cache
+    except (OSError, AttributeError):
+        return default
+
+
+AUDIO_DIR = _desktop_audio_cache(AUDIO_DIR)
 MODELS_DIR = BASE_DIR / "models"
 VOICES_DIR = BASE_DIR / "voices"
 PERSONALITY_DIR = BASE_DIR / "personality"

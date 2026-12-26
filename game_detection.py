@@ -3,7 +3,7 @@ import os
 import time
 import sys
 
-NON_GAMES = {'chrome.exe', 'msedge.exe', 'firefox.exe', 'explorer.exe', 'vlc.exe',
+NON_GAMES = {'chrome.exe', 'msedge.exe', 'msedgewebview2.exe', 'krinstallexternal.exe', 'launcher_main.exe', 'firefox.exe', 'explorer.exe', 'vlc.exe',
              'obs64.exe', 'discord.exe', 'steam.exe', 'code.exe', 'python.exe', 'pythonw.exe',
              'powershell.exe', 'pwsh.exe', 'cmd.exe', 'windowsterminal.exe',
              'epicgameslauncher.exe', 'epicwebhelper.exe', 'steamwebhelper.exe',
@@ -159,7 +159,7 @@ def process_inventory():
 def running_library_game():
     names = installed_game_process_names()
     for process in process_inventory():
-        if process['name'].lower() in names:
+        if process['name'].lower() in names and not _non_game_path(process['name']):
             foreground = False
             if os.name == 'nt':
                 import ctypes

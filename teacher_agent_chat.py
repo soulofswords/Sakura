@@ -20,7 +20,7 @@ class TeacherAgentChat:
                 action,approved,expected=decision
                 result=self.agent.decide(action,approved,expected_digest=expected)
                 if not approved:return
-                if result.get('run',{}).get('status') in ('failed','cancelled','completed'):return
+                if result.get('run',{}).get('status') in ('failed','cancelled','completed','awaiting_approval'):return
                 if result.get('action',{}).get('tool')=='local_app.close':return
                 if result.get('action',{}).get('tool','').startswith('local_app.') and result.get('run',{}).get('companion_request',{}).get('kind') in ('inspect','page-action'):
                     self._describe_page(identifier,model,result['action']['result']);return
@@ -132,7 +132,10 @@ class TeacherAgentChat:
         if cfg.get('conversation_mode')!='teacher' or model is None or getattr(model,'tracking_only',False) is True:return None
         if any(payload.get(k) for k in ('screen_reaction','screen_observation','camera_reaction','ai_vtuber','attachments')):return None
         try:
-            controlled=self.controls.handle(text,cfg,model,payload)
+            # An explicit desktop action can also match an old task title.
+            from agent_computer_use import single_request, available
+            desktop_request=single_request(text)
+            controlled=None if desktop_request else self.controls.handle(text,cfg,model,payload)
             if controlled is not None:return controlled
         except (ValueError,OSError) as error:return {'reply':str(error)[:500],'audio':None}
         channel='phone' if payload.get('phone') else 'desktop'
@@ -157,11 +160,15 @@ class TeacherAgentChat:
         # A Drive search is a read, answered by drive_chat; it must not become an Agent task.
         from drive_chat import drive_request
         if drive_request(text):return None
+        if desktop_request and not cfg.get('computer_control_enabled'):
+            return {'reply':'Computer control is off. Enable computer access in Settings before requesting a desktop task. Nothing was captured.', 'audio':None}
+        if desktop_request and not available():
+            return {'reply':'Desktop capture and window listing are available on Windows and macOS.', 'audio':None}
         path=re.search(r'(?i)([A-Z]:[\\/][^"\n]*?)(?:"|$)',text)
         goal=text
         if pending and time.monotonic()-pending['created']<900 and path:
             goal=pending['goal']
-        elif not work_request(text) or re.search(r'\b(?:dance|sing|voice|tracking|transparency|model|camera)\b',text,re.I):return None
+        elif (not desktop_request and not work_request(text)) or re.search(r'\b(?:dance|sing|voice|tracking|transparency|model|camera)\b',text,re.I):return None
         if payload.get('phone') and not (cfg.get('computer_control_enabled') and cfg.get('phone_system_access_enabled')):
             return {'reply':'Enable computer access and phone system access on the PC before creating a PC Agent task from the phone. Nothing has run.','audio':None}
         providers=re.findall(r'\b(playwright|nuclei)\b',goal,re.I)
@@ -187,6 +194,13 @@ class TeacherAgentChat:
                 with self.lock:self.jobs[run['id']]={'running':False,'error':''}
                 return {'reply':'I prepared '+provider+' setup as an Agent task. Review and approve the step below. I will report it ready only after checking the result.','agent_task':{'id':run['id']},'audio':None}
             self.launch(run['id'],model)
+            if desktop_request:
+                target = 'a window list' if desktop_request == 'computer.windows' else 'a screenshot'
+                if desktop_request == 'computer.find_control':
+                    target='a visual control lookup'
+                if desktop_request == 'computer.click_control':
+                    target='a click'
+                return {'reply':'Review the request for '+target+' in Agent.', 'agent_task':{'id':run['id']}, 'audio':None}
             where=('' if not working_in_default else
                    ' I am working in '+(Path(workspace).name or workspace)+'; name another folder any time and I will use it.')
             return {'reply':'Created an Agent task and started planning.'+where+' Progress and any required approvals appear below; changes have not been approved automatically.','agent_task':{'id':run['id']},'audio':None}

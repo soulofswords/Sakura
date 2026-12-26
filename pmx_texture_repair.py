@@ -49,6 +49,30 @@ def inspect_image(file):
         return {'status': 'invalid', 'message': 'Image could not be decoded.'}
 
 
+def texture_spellings(name):
+    """Recover reversible ZIP encoding mixups without guessing at damaged characters."""
+    yield name
+    if name.isascii() or len(name) > 1024:
+        return
+    for original in ('gb18030', 'big5', 'cp932', 'utf-8'):
+        for extracted in ('cp437', 'cp850', 'cp1252', 'cp932', 'gb18030', 'utf-8'):
+            for source, target in ((original, extracted), (extracted, original)):
+                if source == target:
+                    continue
+                try:
+                    candidate = name.encode(source).decode(target)
+                    if candidate == name or candidate.encode(target).decode(source) != name:
+                        continue
+                except (UnicodeError, LookupError):
+                    continue
+                # An encoding change must never introduce new path components.
+                if any(c in candidate for c in (chr(0), chr(92), ':')) or candidate.count('/') != name.count('/'):
+                    continue
+                if any(part in ('.', '..', '') for part in candidate.split('/')):
+                    continue
+                yield candidate
+
+
 class PackageTextures:
     def __init__(self, package):
         self.root = Path(package).parent.resolve()
@@ -63,8 +87,14 @@ class PackageTextures:
         return dict(self.decoded[file])
 
     def recover(self, reference):
-        """Only one valid exact-basename copy qualifies; duplicates are ambiguous."""
-        name = Path(reference.replace('\\', '/')).name.casefold()
+        """Only one decodable package-local match qualifies. Prefer exact names."""
+        reference = reference.replace(chr(92), '/')
+        if not reference or ':' in reference or '..' in reference.split('/') or reference.startswith('/'):
+            return None
+        original = Path(reference).name
+        name = original.casefold()
+        if Path(original).suffix.lower() not in TEXTURE_EXTENSIONS:
+            return None
         if name in self.recovered:
             return self.recovered[name]
         if self.inventory is None:
@@ -81,6 +111,10 @@ class PackageTextures:
                         continue
                     self.inventory.setdefault(file.name.casefold(), []).append(file)
         matches = self.inventory.get(name, [])
+        encoded = not matches
+        if encoded:
+            alternatives = {candidate.casefold() for candidate in texture_spellings(original)}
+            matches = [path for variant in alternatives for path in self.inventory.get(variant, ())]
         if len(matches) > 20:
             self.recovered[name] = None
             return None
@@ -94,6 +128,7 @@ class PackageTextures:
         chosen = min(valid, key=lambda p: (len(p.parts), str(p).casefold()))
         result = {**self.inspect(chosen), 'status': 'repairable',
                   'resolved': chosen.relative_to(self.root).as_posix(),
-                  'message': 'Found a decodable copy with the exact same filename inside this model folder.'}
+                  'message': ('Found one matching texture after correcting the filename encoding.'
+                              if encoded else 'Found a decodable copy with the exact same filename inside this model folder.')}
         self.recovered[name] = result
         return result

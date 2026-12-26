@@ -5,13 +5,16 @@ const moods={
     concerned:/sad|worr|concern|困|悲|哀|心配|难过/i,
     amused:/amuse|laugh|grin|にや|ニヤ|笑い|大笑/i,
     focused:/focus|serious|think|真剣|考|思考|认真/i,
+    curious:/curious|interest|puzzl|考|思考|疑問/i,
 };
 export function reactionMood(text){
     if(/(?:sorry|hurt|struggling|frustrat|unfortunately|careful|दुख|परेशान|अफसोस)/i.test(text))return 'concerned';
     if(/(?:wow|whoa|unexpected|surpris|shocking|अरे वाह|हैरान)/i.test(text))return 'surprised';
     if(/(?:haha|hilarious|funny|made me laugh|मज़ेदार|मजेदार)/i.test(text))return 'amused';
     if(/(?:watch out|strategy|focus|aim|carefully|ध्यान)/i.test(text))return 'focused';
-    return 'happy';
+    if(/(?:curious|wonder|let.?s (?:look|explore)|look around)/i.test(text))return 'curious';
+    if(/(?:great|amazing|awesome|glad|happy|wonderful|congrat|well done|cheer|बधाई)/i.test(text))return 'happy';
+    return 'neutral';
 }
 export function availableReactionExpressions(viewer){
     // Never trigger costume switches, hidden accessories, eye closures or
@@ -30,8 +33,9 @@ export default class ReactionExpressions {
         const chosen=v.replyEmotion?.();if(chosen==='off')return false;if(Object.hasOwn(moods,chosen))detectedMood=chosen;
         if(v.areAiExpressionsAutomatic?.())v.clearManualExpression?.();
         this.clear();this.root=v.live2d||v.model;
-        const available=availableReactionExpressions(v),mood=Object.hasOwn(moods,detectedMood)?detectedMood:reactionMood(text);
+        const available=availableReactionExpressions(v),mood=detectedMood==='neutral'?'neutral':Object.hasOwn(moods,detectedMood)?detectedMood:reactionMood(text);
         const selected=available.find(e=>e.moods.includes(mood))
+            ||(mood==='curious'?available.find(e=>e.moods.includes('focused')):null)
             ||(['amused','sparkle'].includes(mood)?available.find(e=>e.moods.includes('happy')):null);
         if(!selected)return false;
         this.entries=[{name:selected.name,weight:0,target:1}];

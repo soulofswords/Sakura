@@ -128,8 +128,8 @@ def screen_box(handle):
     return rect.left + left, rect.top + top, width, height
 
 
-def capture(handle, max_edge=OCR_MAX_EDGE):
-    """PNG bytes of the window's client area, or b'' when the window cannot be read."""
+def capture(handle, max_edge=OCR_MAX_EDGE, *, as_image=False):
+    """PNG bytes (or a PIL image for local comparisons) of the client area, or b'' when the window cannot be read."""
     _require_windows()
     from PIL import Image
     if not handle or not _user32.IsWindow(wintypes.HWND(handle)):
@@ -166,6 +166,8 @@ def capture(handle, max_edge=OCR_MAX_EDGE):
         return b''
     if max(image.size) > max_edge:
         image.thumbnail((max_edge, max_edge), Image.LANCZOS)
+    if as_image:
+        return image.convert('RGB')
     output = io.BytesIO()
     image.convert('RGB').save(output, format='PNG')
     return output.getvalue()

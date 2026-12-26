@@ -8,7 +8,7 @@ export function desktopWakeControls({continuousMic,settings,blocked,receive,stat
     async function sync(force=false){
         if(!api()?.set_wake_listener)return;
         if(syncing){if(force)resync=true;return;}
-        const config=settings(),wanted=!!config.wake_word_enabled&&!blocked()&&!continuousMic.userRequested,key=String(wanted)+'|'+config.wake_word;
+        const config=settings(),wanted=!!config.wake_word_enabled&&!blocked()&&!continuousMic.userRequested&&!continuousMic.conversationActive,key=String(wanted)+'|'+config.wake_word;
         if(!force&&key===last)return;syncing=true;
         try{if(wanted)continuousMic.stop();const state=await api().set_wake_listener(wanted,config.wake_word||'hey sakura');if(state.error)throw Error(state.error);enabled=!!state.enabled;last=key;label.textContent=state.status;await refresh();}
         catch(error){last=key;enabled=false;label.textContent=error.message;status(error.message);}

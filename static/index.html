@@ -43,12 +43,13 @@
         @keyframes sakura-startup-progress { from { transform: translateX(-100%); } to { transform: translateX(330%); } }
         @media(prefers-reduced-motion:reduce) { #startup-render-status img,#startup-render-status .startup-track::after { animation: none; } }
     </style>
-    <link rel="stylesheet" href="/static/css/style.css?v=serverlink1101">
+    <link rel="stylesheet" href="/static/css/style.css?v=center1112">
 
     <link rel="stylesheet" href="/static/css/vtuber-studio.css?v=part-edit11">
     <link rel="stylesheet" href="/static/css/companion-studio.css?v=emotion1103">
-    <link rel="stylesheet" href="/static/css/studio-polish.css?v=1">
     <link rel="stylesheet" href="/static/css/appearance.css?v=light-text9">
+    <link rel="stylesheet" href="/static/css/studio-polish.css?v=indie22">
+    <!-- Old studio look restored: the blossom theme is kept on disk as static/css/anime-studio.css. -->
 
     <!-- Import Map for Three.js -->
     <script type="importmap">
@@ -91,6 +92,7 @@
         <button type="button" id="skip-companion-splash">Open companion</button>
     </section>
     <div id="viewer" title="Desktop: left-drag to position, scroll to resize, right-drag to rotate, double-click to reset. Drag the top bar to move the window."></div>
+    <div id="points-banner" hidden style="position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:45;background:rgba(18,35,51,.92);color:#f3edf9;padding:8px 18px;border-radius:999px;font-weight:600;pointer-events:none"></div>
     <section id="agent-workspace" aria-label="Sakura Agent workspace"><iframe id="agent-workspace-frame" title="Sakura Agent workspace" src="about:blank"></iframe></section>
 
     <!-- Draggable Header / Top Bar -->
@@ -175,6 +177,7 @@
             <button id="eye-tracking-btn" type="button" aria-pressed="false" title="Make Sakura's eyes follow your mouse cursor">👀 Eyes off</button>
             <button id="auto-game-btn" type="button" aria-pressed="false" title="Detect games, use Qwen 2B and enable occasional screen reactions">🎮 Auto game off</button>
             <label id="game-play-mode-control">Game type <select id="game-play-mode" aria-label="Game type"><option value="singleplayer">Single-player</option><option value="multiplayer">Multiplayer</option></select></label>
+            <label id="game-vram-auto-close-control" title="After sustained critical VRAM pressure, show a 10-second cancellable warning and close Sakura to free the GPU for your game."><input type="checkbox" id="game-vram-auto-close" role="switch" checked> Close Sakura if game VRAM runs critically low</label>
             <button id="tracking-mode-btn" type="button" title="Webcam face and hand tracking with chat AI unloaded">VTuber</button>
             <button id="vtuber-collab-btn" type="button" title="Share your avatar with another Sakura user">Collab</button>
             <button id="vtuber-mode-btn" type="button" title="AI YouTube chat and screen co-hosting">AI VTuber</button>
@@ -221,16 +224,21 @@
             <div class="settings-tabs" role="tablist" aria-label="Model settings sections">
                 <button type="button" class="tab-btn" data-model-tab="remapping" role="tab">Texture remapping</button>
                 <button type="button" class="tab-btn" data-model-tab="coloring" role="tab">Texture coloring</button>
-                <button type="button" class="tab-btn" data-model-tab="expression" role="tab">Expressions</button>
+                <button type="button" class="tab-btn" data-model-tab="expression" role="tab">Expressions &amp; hotkeys</button>
                 <button type="button" class="tab-btn" data-model-tab="bones" role="tab">Bones</button>
                 <button type="button" class="tab-btn" data-model-tab="mouth" role="tab">Mouth</button>
+                <button type="button" class="tab-btn" data-model-tab="parameters" role="tab" hidden>Parameters</button>
+                <button type="button" class="tab-btn" data-model-tab="effects" role="tab" hidden>Effects</button>
+                <button type="button" class="tab-btn" data-model-tab="motion" role="tab" hidden>Motion</button>
             </div>
             <div class="modal-body">
               <section id="model-remapping-panel" data-model-panel="remapping" hidden>
                 <button id="model-texture-snapshot-check" type="button">Take snapshot and check textures</button>
-                <p class="modal-hint">Checks colour, shine/sphere and toon textures across the whole model and captures full-body before/after images. Rotate to the back or side before checking; your view stays in place. For PMX, the selected file also opens in PMX Editor. Confirmed texture paths are repaired automatically; missing or ambiguous artwork needs your selection.</p>
-                <p id="model-texture-check-status" class="modal-hint" role="status">Capture the model, check its texture images and repair confirmed PMX path problems.</p>
-                <p class="modal-hint">Repairs preserve original artwork and texture transparency. Missing images or incorrect artwork need a replacement below. For PMX appearance differences, compare in PMX Editor.</p>
+                <p id="model-texture-check-status" class="modal-hint" role="status">Check texture files and repair broken PMX paths. Your artwork and transparency are preserved.</p>
+                <details class="studio-help-details"><summary>How texture repair works</summary>
+                    <p class="modal-hint">Checks colour, shine/sphere and toon textures across the whole model and captures full-body before/after images. Rotate to the back or side before checking; your view stays in place. For PMX, the selected file also opens in PMX Editor. Confirmed texture paths are repaired automatically; missing or ambiguous artwork needs your selection.</p>
+                    <p class="modal-hint">Repairs preserve original artwork and texture transparency. Missing images or incorrect artwork need a replacement below. For PMX appearance differences, compare in PMX Editor.</p>
+                </details>
                 <div class="bone-diagnostic-images"><img id="model-texture-before-image" alt="Model before texture check" hidden><img id="model-texture-after-image" alt="Model after texture check" hidden></div>
                 <label for="model-remap-part">Texture / material</label><select id="model-remap-part"></select>
                 <p id="model-remap-hint" class="modal-hint"></p>
@@ -292,11 +300,30 @@
                     <div id="custom-expression-parameters"></div>
                     <div class="save-actions"><button id="custom-expression-preview" type="button">Preview</button><button id="custom-expression-save" type="button">Save expression</button><button id="custom-expression-cancel" type="button">Cancel</button></div>
                 </section>
+                <section id="live2d-idle-motion" hidden>
+                    <h4>Idle animation</h4>
+                    <label for="live2d-idle-motion-select">Idle animation<select id="live2d-idle-motion-select"><option value="">Off</option></select></label>
+                    <label for="live2d-lost-motion-select">Idle animation (tracking lost)<select id="live2d-lost-motion-select"><option value="">Off</option></select></label>
+                    <p id="live2d-idle-motion-hint" class="modal-hint">Loops the chosen .motion3.json animation while the character is idle, or while the camera has lost your face. Saved per Live2D model.</p>
+                    <button id="live2d-no-animation" type="button">No animation</button>
+                </section>
+                <section id="live2d-animation-hotkeys" hidden>
+                    <h4>Animation hotkeys</h4>
+                    <p id="animation-hotkey-hint" class="modal-hint">Give each .motion3.json animation its own shortcut, like VTube Studio hotkeys. Shortcuts are assigned automatically and never reuse an expression shortcut; they work while Sakura has focus.</p>
+                    <div id="animation-hotkey-list" class="expression-list" aria-label="Animation shortcuts"></div>
+                </section>
+                <section id="action-hotkeys">
+                    <h4>Hotkey actions</h4>
+                    <p class="modal-hint">Assign shortcuts to app actions, like VTube Studio hotkeys. Shortcuts work while Sakura has focus and never reuse an expression or animation shortcut.</p>
+                    <div id="action-hotkey-list" class="expression-list" aria-label="Action shortcuts"></div>
+                </section>
                 <p>Expressions stay active together until you turn them off. Use Turn off on an individual expression, or press its shortcut again. If two expressions control the same parameter, the latest enabled expression is applied last.</p>
                 <div id="expression-list" class="expression-list" aria-label="Imported expressions"></div>
                 <button id="expression-neutral" type="button">Turn off all expressions</button>
                 <p id="expression-status" role="status"></p>
               </section>
+              <button id="model-appearance-export" type="button">Export appearance settings for Unity</button>
+              <p class="modal-hint">This exports saved colors, transparency and replacement textures for the current model. Unity checks the model file fingerprint before importing.</p>
               <p id="model-material-status" role="status" aria-live="polite"></p>
               <section data-model-panel="mouth" hidden>
                 <div class="mouth-input-toggles"><label><input id="mouth-combined-enabled" type="checkbox"> Camera + microphone mouth tracking</label></div>
@@ -319,6 +346,52 @@
                 <div class="save-actions"><button id="mouth-mic-start" type="button">Start microphone lip sync</button><button id="mouth-mic-stop" type="button">Stop microphone</button><button id="mouth-reset" type="button">Reset mouth settings</button></div>
                 <p id="mouth-status" role="status"></p>
               </section>
+              <section data-model-panel="parameters" hidden>
+                <h4>Live2D parameters</h4>
+                <p class="modal-hint">Expand a parameter to adjust smoothing, automatic blink or breathing. Changes are saved for this model.</p>
+                <input id="parameter-search" type="search" placeholder="Filter parameters" aria-label="Filter Live2D parameters">
+                <div id="parameter-list" class="parameter-list" aria-label="Live2D parameters"></div>
+                <p id="parameter-status" class="modal-hint" role="status"></p>
+                <section id="artmesh-groups">
+                    <h4>ArtMesh groups</h4>
+                    <p class="modal-hint">Select several ArtMeshes, save them as a group, then tint the whole group at once. Saved per model.</p>
+                    <label for="artmesh-group-name">Group name</label>
+                    <input id="artmesh-group-name" type="text" maxlength="60" placeholder="Hair">
+                    <label for="artmesh-group-members">ArtMeshes</label>
+                    <select id="artmesh-group-members" multiple size="6"></select>
+                    <div class="save-actions"><button id="artmesh-group-save" type="button">Save group</button></div>
+                    <div id="artmesh-group-list"></div>
+                    <p id="artmesh-group-status" class="modal-hint" role="status"></p>
+                </section>
+              </section>
+              <section data-model-panel="effects" hidden>
+                <h4>Live2D effects</h4>
+                <p class="modal-hint">VTube Studio-style post-processing for the Live2D renderer: bloom, saturation, contrast and a scene colour overlay. Saved per model.</p>
+                <label><input id="effect-authored-glow" type="checkbox" checked> Model glow layers</label>
+
+                <label for="effect-glow">Bloom / glow <output id="effect-glow-value">0%</output></label>
+                <input id="effect-glow" type="range" min="0" max="100" value="0">
+                <label for="effect-saturation">Saturation <output id="effect-saturation-value">100%</output></label>
+                <input id="effect-saturation" type="range" min="0" max="200" value="100">
+                <label for="effect-contrast">Contrast <output id="effect-contrast-value">100%</output></label>
+                <input id="effect-contrast" type="range" min="0" max="200" value="100">
+                <label for="effect-overlay-color">Scene colour overlay</label>
+                <input id="effect-overlay-color" type="color" value="#ffffff">
+                <label><input id="effect-outline" type="checkbox"> Model outline</label>
+                <label for="effect-overlay-strength">Overlay strength <output id="effect-overlay-strength-value">0%</output></label>
+                <input id="effect-overlay-strength" type="range" min="0" max="100" value="0">
+                <div class="save-actions"><button id="effect-reset" type="button">Reset effects</button></div>
+                <p id="effect-status" class="modal-hint" role="status"></p>
+              </section>
+              <section data-model-panel="motion" hidden>
+                <h4>Record motion</h4>
+                <p class="modal-hint">Records the live Live2D parameter values and saves them next to the model as a .motion3.json, the same format VTube Studio records. Reload the model afterwards to see it in the animation list.</p>
+                <label for="motion-name">Motion name</label>
+                <input id="motion-name" type="text" maxlength="80" placeholder="Recorded motion">
+                <div class="save-actions"><button id="motion-record" type="button">Record</button><button id="motion-stop" type="button" disabled>Stop</button><button id="motion-save" type="button" disabled>Save .motion3.json</button></div>
+                <p class="modal-hint">Duration: <output id="motion-duration">0.0 s</output> · maximum 30 s</p>
+                <p id="motion-status" class="modal-hint" role="status"></p>
+              </section>
             </div>
         </div>
     </div>
@@ -340,7 +413,7 @@
                 <label for="reader-chat-link">YouTube or Twitch livestream / chat link</label>
                 <input id="reader-chat-link" type="url" placeholder="https://www.youtube.com/watch?v=…">
                 <label id="reader-twitch-link-group" hidden>Twitch channel link<input id="reader-twitch-link" type="url" placeholder="https://www.twitch.tv/channel" autocomplete="off"></label>
-                <details id="reader-twitch-setup"><summary>Twitch authorization</summary><p>Twitch needs your account username and a user OAuth token with chat:read permission (not your password). Sakura validates the account and permission, then saves the token encrypted on this PC. Leave both fields blank to reuse it. YouTube only needs its livestream link. Twitch sign-in inside Sakura is not implemented.</p><label>Username<input id="reader-twitch-username" autocomplete="off" maxlength="25"></label><label>OAuth token<input id="reader-twitch-token" type="password" autocomplete="new-password" maxlength="206"></label></details>
+                <details id="reader-twitch-setup"><summary>Twitch authorization</summary><p>Twitch needs your account username and a user OAuth token with chat:read permission (not your password). Sakura validates the account and permission, then saves the token encrypted on this PC. Leave both fields blank to reuse it. YouTube only needs its livestream link. Use Sign in with Twitch in Settings → General, or enter a token here under advanced authorization.</p><label>Username<input id="reader-twitch-username" autocomplete="off" maxlength="25"></label><label>OAuth token<input id="reader-twitch-token" type="password" autocomplete="new-password" maxlength="206"></label></details>
                 <label><input id="reader-sentiment" type="checkbox"> Express live-chat sentiment while reading</label>
                 <label for="reader-voice">Chat Reader voice</label><select id="reader-voice"></select>
                 <label for="reader-volume">Chat Reader volume <output id="reader-volume-value">100%</output></label>
@@ -349,6 +422,16 @@
                 <p class="modal-hint">Chat Reader reads YouTube or Twitch messages aloud using local speech. It turns off face and hand tracking. No AI replies. Internet is required to receive live chat.</p>
                 <p id="tracking-status" role="status">Off</p>
                 <p class="modal-hint">Camera frames stay on this device. Keep your face and hands inside the camera view. Expressions and finger movement depend on the selected model's rig; Live2D tracking uses parameters exported with the model.</p>
+                <fieldset class="setting-group">
+                    <legend>VMC send</legend>
+                    <label><input id="vmc-send-enabled" type="checkbox"> Send tracking to another app (VMC)</label>
+                    <label>VMC host<input id="vmc-host" type="text" value="127.0.0.1" autocomplete="off"></label>
+                    <label>VMC port<input id="vmc-port" type="number" min="1" max="65535" value="39539"></label>
+                    <label>PMX meters per model unit<input id="vmc-unit-scale" type="number" min="0.001" max="10" step="0.001" value="0.08"></label>
+                    <label><input id="vmc-mirror" type="checkbox"> Mirror VMC movement</label>
+                    <div class="save-actions"><button id="vmc-calibrate" type="button">Recenter VMC root</button><button id="vmc-reset-calibration" type="button">Reset VMC origin</button></div>
+                    <p id="vmc-status" class="modal-hint" role="status">Off. Sends supported humanoid bones and expressions over OSC/UDP. Enable the receiver in the destination app. VRM uses its native meter scale.</p>
+                </fieldset>
             </div>
         </div>
     </div>
@@ -461,6 +544,54 @@
                         <p id="spout-status" role="status">Spout output is off.</p>
                         <p class="modal-hint">Windows: add Spout2 Capture in OBS and select Sakura. Outputs the character with alpha, without controls or background. Works in Gemini, Local LLM and VTuber modes. Off by default. The browser bridge copies frames through memory; lower size/FPS reduces overhead. Glow post-processing is not included.</p>
                     </fieldset>
+                    <fieldset class="setting-group"><legend>NDI network output</legend>
+                        <label><input id="ndi-enabled" type="checkbox"> Enable NDI output</label>
+                        <label>Sender name<input id="ndi-name" value="Sakura" maxlength="64"></label>
+                        <label>Frame rate<select id="ndi-fps"><option value="15">15 FPS</option><option value="30" selected>30 FPS</option><option value="60">60 FPS</option></select></label>
+                        <label>Output size (long edge)<select id="ndi-resolution"><option value="0">Match viewport</option><option value="720" selected>720 px</option><option value="1080">1080 px</option><option value="1920">1920 px</option><option value="2560">2560 px</option></select></label>
+                        <p id="ndi-status" role="status">NDI output is off.</p>
+                        <p class="modal-hint">Requires the official NDI runtime. Enabling shares the character with NDI receivers on your network. Output starts off each launch.</p>
+                    </fieldset>
+                    <fieldset class="setting-group" id="cubism-editor-card"><legend>Cubism Editor live parameters</legend>
+                        <label>Local editor port<input id="cubismPort" type="number" min="1" max="65535" value="22033"></label>
+                        <div class="studio-actions"><button id="cubismConnectBtn" type="button">Connect Cubism Editor</button><button id="cubismDisconnectBtn" type="button">Disconnect editor</button></div>
+                        <label><input id="cubismSyncEnabled" type="checkbox"> Send current Live2D parameters to the editor</label>
+                        <label><input id="cubismAutoReload" type="checkbox"> Reload this model after exporting from Cubism</label>
+                        <p id="cubismExportStatus" role="status">Automatic export reload is off.</p>
+                        <p id="cubismStatus" role="status">Editor disconnected.</p>
+                        <p class="modal-hint">In Cubism, open File → External Application Integration Settings, enable its server, and allow Sakura. Open the matching model in both apps to preview Sakura’s animation parameters in the editor.</p>
+                    </fieldset>
+                    <fieldset class="setting-group" id="recording-card"><legend>Recording &amp; snapshots</legend>
+                        <div class="studio-actions"><button id="snapshot-btn" type="button">Take screenshot</button><button id="record-btn" type="button">Record video</button><button id="reveal-media-btn" type="button">Open saved files</button></div>
+                        <label for="record-bitrate">Video quality</label><select id="record-bitrate"><option value="4000000">4 Mbps · small files</option><option value="8000000" selected>8 Mbps · balanced</option><option value="16000000">16 Mbps · high detail</option></select>
+                        <p id="recording-status" role="status">Nothing recorded yet.</p>
+                        <p class="modal-hint">Captures exactly what the Sakura window shows, at window size: pick a stage background color (green for chroma key) first, or the video plays back on black. Screenshots keep transparency as PNG. Recordings are silent WebM video at 30 FPS — route your microphone separately in your editor, or use Spout/Virtual Camera with OBS for streams with audio.</p>
+                    </fieldset>
+                    <fieldset class="setting-group" id="twitch-signin-card"><legend>Twitch account</legend>
+                        <details><summary>Advanced Twitch application</summary><label for="twitch-client-id">Application Client ID</label><input id="twitch-client-id" maxlength="100" autocomplete="off"></details>
+                        <div class="studio-actions"><button id="twitch-signin" type="button">Sign in with Twitch</button><button id="twitch-signout" type="button">Sign out</button></div>
+                        <a id="twitch-authorize" hidden target="_blank" rel="noopener noreferrer">Authorize on Twitch</a>
+                        <p id="twitch-signin-status" role="status">Signed out</p>
+                        <p class="modal-hint">Twitch asks for chat reading and channel reward access. Authorization is shared by Chat Reader and the cohost.</p>
+                    </fieldset>
+                    <fieldset class="setting-group" id="points-card"><legend>Twitch channel points</legend>
+                        <label><input id="points-enabled" type="checkbox"> Announce channel point redemptions on stage</label>
+                        <p id="points-status" role="status">Disconnected</p>
+                        <p class="modal-hint">Uses the Twitch chat token saved under Livestream chat, so reconnect there with a token that includes the channel:read:redemptions scope first. Redemptions of your own channel's rewards appear as a banner over your avatar. Off by default.</p>
+                    </fieldset>
+                    <fieldset class="setting-group" id="twitch-effects-card"><legend>Twitch chat effects</legend>
+                        <label><input id="twitch-emotes-enabled" type="checkbox" checked> Rain Twitch emotes on stage</label>
+                        <label><input id="twitch-chatfly-enabled" type="checkbox"> Fly chat messages across the stage</label>
+                        <p class="modal-hint">When Livestream chat or Chat Reader is connected to Twitch, viewer emotes fall over your avatar and, optionally, chat scrolls across the stage. Emotes are read from chat only; nothing is posted. While Twitch channel points is on, a redemption also triggers a happy reaction and a dance.</p>
+                    </fieldset>
+                    <fieldset class="setting-group" id="plugins-card"><legend>Plugin API (VTube Studio compatible)</legend>
+                        <label><input id="plugins-enabled" type="checkbox"> Accept VTube Studio-style plugin commands</label>
+                        <label for="plugin-port">Local port</label><input id="plugin-port" type="number" min="1024" max="65535" step="1" value="8001">
+                        <p id="plugins-status" role="status">Plugin API is off.</p>
+                        <div class="studio-actions"><button id="plugin-key-reveal" type="button" aria-pressed="false">Show key</button><button id="plugin-key-regenerate" type="button">Regenerate key</button></div>
+                        <p id="plugin-key-line" class="modal-hint" hidden></p>
+                        <p class="modal-hint">Tools on this PC drive the avatar over <strong>ws://127.0.0.1:PORT</strong>. Two dialects share the port: <strong>VTube Studio's protocol</strong> (apiName/messageType, per-plugin token from AuthenticationTokenRequest, expressions, hotkeys, parameters, artmesh tint, items, events) for existing VTS plugins, and <strong>Sakura's own commands</strong> with the x-sakura-plugin-key header (get_status, play_motion, set_expression, set_idle, screenshot). Supported VTS requests are listed in docs/VTS-API.md. Only this PC can connect. Off by default.</p>
+                    </fieldset>
                 <section class="setting-group general-preferences-card companion-shortcut-settings">
                     <h3>Companion shortcut</h3>
                     <label for="transparency-hotkey">Toggle transparent background</label>
@@ -481,6 +612,17 @@
                 </div>
             </div>
             <div class="tab-content active" id="tab-voice">
+                <div class="setting-group">
+                    <label for="avatar-voice-mode">Companion voice matching:</label>
+                    <select id="avatar-voice-mode">
+                        <option value="automatic">Automatic · match model (breast bones → female, otherwise male)</option>
+                        <option value="preset">Use my selected voice</option>
+                    </select>
+                    <p class="modal-hint">Automatic uses the loaded VRM/PMX skeleton. Picking any voice below switches to Use my selected voice so the character keeps your manual choice, including loli models.</p>
+                </div>
+
+                <div class="setting-divider"></div>
+
                 <div class="setting-group">
                     <label>Character voice · 10 Male / 10 Female:</label>
                     <p class="modal-hint">English voices keep replies in English. Choose the separate Hindi or Hinglish voice for those languages. Change voice and language between replies.</p>
@@ -573,9 +715,10 @@
                 </div>
                 <div class="setting-group">
                     <label><input type="checkbox" id="physics-enabled" checked> Enable character physics</label>
+                    <label><input type="checkbox" id="physics-dragging" checked> Dragging physics (hair reacts when you drag the model)</label>
                     <label for="physics-strength">Extra physics movement: <output id="physics-strength-value">Natural (0%)</output></label>
                     <input id="physics-strength" type="range" min="0" max="150" step="5" value="0" style="width:100%">
-                    <div class="modal-hint">0% keeps natural hair and clothing physics. Increase for extra movement. Wind is controlled separately.</div>
+                    <div class="modal-hint">0% keeps natural hair, clothing, tail and tie physics. Accessories need suitable bones; existing authored springs are preserved. Increase for extra movement. Wind is controlled separately.</div>
                     <label for="physics-wind">Wind strength: <output id="physics-wind-value">0%</output></label>
                     <input id="physics-wind" type="range" min="0" max="100" step="1" value="0" style="width:100%">
                     <div class="modal-hint" id="physics-status" role="status" aria-live="polite">Physics is detected automatically when a model loads. Mode and active chain/bone counts appear here.</div>
@@ -821,8 +964,8 @@
                     </div>
                     <div class="setting-group">
                         <label for="game-ollama-model">Game Mode local model:</label>
-                        <input id="game-ollama-model" type="text" list="ollama-model-options" placeholder="Use universal model">
-                        <span class="modal-hint">Choose an installed vision model for game screen understanding. Blank uses the universal model. Sakura restores the universal model when the game ends.</span>
+                        <input id="game-ollama-model" type="text" list="ollama-model-options" placeholder="Qwen3-VL 2B (game default)">
+                        <span class="modal-hint">Choose an installed vision model for game screen understanding. Blank uses Qwen3-VL 2B. Sakura checks running games and VRAM before loading local AI, and restores your universal model when the game ends.</span>
                         <label><input id="game-cloud-auto" type="checkbox" checked> Automatically switch to my saved cloud API under high VRAM usage</label>
                         <span class="modal-hint">Switches at 90% VRAM usage or under 1 GB free. Returns to local below 82% with at least 1.5 GB free. Requires a saved cloud key; game screen requests then go to that provider.</span>
                     </div>
@@ -853,10 +996,10 @@
                         <span class="modal-hint">Try 2048 for a 4 GB GPU. Larger values use more memory.</span>
                     </div>
                     <div class="setting-group">
-                        <label class="toggle-label"><input id="gemini-fallback" type="checkbox">Allow Gemini fallback for text only (screen and camera stay local)</label>
+                        <label class="toggle-label"><input id="gemini-fallback" type="checkbox">Allow cloud fallback for text only (screen and camera stay local)</label>
                         <label for="local-timeout">Wait for local reply (seconds):</label>
                         <input id="local-timeout" type="number" min="5" max="120" value="20">
-                        <span class="modal-hint">Fallback uses your saved key and sends this conversation to Gemini when needed.</span>
+                        <span class="modal-hint">Tries each saved cloud API key in turn. If a provider reports a rate or quota limit, answers on your imported Colibri local model instead.</span>
                     </div>
                 </div>
                 <div id="gemini-settings" class="hidden">
@@ -1026,10 +1169,10 @@
         </div>
     </div>
 
-    <script type="module" src="/static/js/app.js?v=voice-enrolment1103"></script>
-    <script type="module" src="/static/js/vtuber-studio.js?v=mmd1029"></script>
+    <script type="module" src="/static/js/app.js?v=avatar-voice1"></script>
+    <script type="module" src="/static/js/vtuber-studio.js?v=edges1112"></script>
     <script type="module" src="/static/js/appearance.js?v=access-level1029"></script>
-    <script type="module" src="/static/js/companion-studio.js?v=voice-enrolment1103"></script>
+    <script type="module" src="/static/js/companion-studio.js?v=avatar-voice1"></script>
     <script type="module" src="/static/js/first-run-guide.js?v=auto-navigation3"></script>
     <script type="module" src="/static/js/model-library.js?v=voice-library1103"></script>
     <script type="module" src="/static/js/local-character-library.js?v=remember-folder3"></script>

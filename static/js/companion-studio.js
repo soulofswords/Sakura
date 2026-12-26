@@ -1,5 +1,9 @@
+import {installPanelResize} from './studio-panel-resize.js?v=edges1112';
 /* Companion-mode presentation layer. Existing controls retain IDs, handlers and APIs. */
-import {installSpeakerEnrolment} from './speaker-enrolment.js?v=1';
+import {installSpeakerEnrolment} from './speaker-enrolment.js?v=matching-toggle1104';
+import {installCompanionPerformance} from './companion-performance.js?v=avatar-voice1';
+import {installCompanionHelper} from './companion-helper.js?v=studio1106';
+import {installSmartHome} from './companion-smart-home.js?v=studio1106';
 const ICONS={
  character:'<circle cx="12" cy="8" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3"/>',
  camera:'<rect x="3" y="6" width="18" height="15" rx="3"/><path d="m8 6 2-3h4l2 3"/><circle cx="12" cy="13" r="4"/>',
@@ -23,66 +27,111 @@ export function installCompanionStudio(){
  <aside id="companion-panel" hidden aria-labelledby="companion-panel-title"><header class="studio-panel-header"><div><small>SAKURA COMPANION</small><h2 id="companion-panel-title">Character</h2></div><button id="companion-panel-close" type="button" aria-label="Close panel">×</button></header><div class="studio-panel-body">
  <div data-companion-content="character" hidden><section class="studio-card"><h3>Your character library</h3><input id="companion-model-search" type="search" aria-label="Search imported characters" placeholder="Search your characters…"><div id="companion-model-results" hidden></div><div data-companion-port="model-dropdown"></div><div data-companion-port="vrm-dropdown"></div><div data-companion-port="live2d-dropdown"></div><p>Select a character above, or import a complete model package below.</p></section><section class="studio-card"><h3>Import a character</h3><div class="studio-actions" data-companion-port="imports"></div><p>PMX and Live2D need their texture folders. VRM uses a single .vrm file.</p></section><section class="studio-card"><h3>Framing & customization</h3><div data-companion-port="size"></div><div class="studio-actions" data-companion-port="framing"></div></section></div>
  <div data-companion-content="camera" hidden><section class="studio-card"><h3>Give Sakura the camera</h3><div class="studio-camera-choices"><button type="button" data-companion-camera="objects" aria-pressed="false"><strong>See objects</strong><span>Lens-style: show her something and she describes it</span></button><button type="button" data-companion-camera="tracking" aria-pressed="false"><strong>Track my face &amp; hands</strong><span>Add-on: your movement drives the avatar while chat stays on</span></button></div><div data-companion-port="camera-device"></div><div data-companion-port="camera"></div><h4>AI VTuber cohost</h4><div class="studio-actions" data-companion-port="cohost"></div><p>Companion-only: respond to livestream chat and screen events. This is separate from camera tracking and the standalone VTuber app.</p><p>Only one camera task runs at a time. Object frames go to your AI provider; face and hand tracking stay on this PC.</p></section></div>
- <div data-companion-content="voice" hidden><section class="studio-card"><h3>Voice & speech</h3><h4>Conversation mode</h4><div class="studio-actions" role="group" aria-label="Conversation mode"><button type="button" data-companion-style="friend" role="switch" aria-label="Friend" aria-checked="true"><span>Friend</span><span class="conversation-switch-track" aria-hidden="true"></span><span data-style-state aria-hidden="true">On</span></button><button type="button" data-companion-style="teacher" role="switch" aria-label="Teacher" aria-checked="false"><span>Teacher</span><span class="conversation-switch-track" aria-hidden="true"></span><span data-style-state aria-hidden="true">Off</span></button></div><p id="companion-style-status" role="status">Friend: warm, casual conversation.</p><h4 style="margin-top:14px">Conversation tone (wording)</h4><p>Mild is calm, Flirty adds playful affection, and Bold adds stronger teasing. This changes reply wording, not the TTS voice or room movement.</p><div class="studio-actions" role="group" aria-label="Delivery intensity"><button type="button" data-companion-spice="mild" aria-pressed="true">Mild</button><button type="button" data-companion-spice="flirty" aria-pressed="false">Flirty</button><button type="button" data-companion-spice="bold" aria-pressed="false">Bold</button></div><p id="companion-spice-status" role="status">Mild: warm and understated. This changes only how replies are worded, never what she claims.</p><label>Reply emotions<select id="companion-emotion"><option value="auto">Automatic · match the reply</option><option value="off">Off · neutral</option><option value="happy">Happy</option><option value="concerned">Concerned</option><option value="amused">Amused</option><option value="surprised">Surprised</option><option value="focused">Focused</option></select></label><p id="companion-emotion-status" role="status">Facial reactions use expressions supported by the current model. Independent of screen viewing. Manual expressions and tracking take priority.</p><div data-companion-port="voice"></div><div class="studio-actions" data-companion-port="speech"></div><div class="studio-actions" style="margin-top:10px"><button type="button" data-companion-action="voice-library">Voice library</button><button type="button" data-companion-action="mouth">Mouth & lip sync</button></div></section></div>
+ <div data-companion-content="voice" hidden><section class="studio-card"><h3>Voice & speech</h3><h4>Conversation mode</h4><div class="studio-actions" role="group" aria-label="Conversation mode"><button type="button" data-companion-style="friend" role="switch" aria-label="Friend" aria-checked="true"><span>Friend</span><span class="conversation-switch-track" aria-hidden="true"></span><span data-style-state aria-hidden="true">On</span></button><button type="button" data-companion-style="teacher" role="switch" aria-label="Teacher" aria-checked="false"><span>Teacher</span><span class="conversation-switch-track" aria-hidden="true"></span><span data-style-state aria-hidden="true">Off</span></button></div><p id="companion-style-status" role="status">Friend: warm, casual conversation.</p><label>Reply emotions<select id="companion-emotion"><option value="auto">Automatic · match the reply</option><option value="off">Off · neutral</option><option value="happy">Happy</option><option value="concerned">Concerned</option><option value="amused">Amused</option><option value="surprised">Surprised</option><option value="focused">Focused</option></select></label><p id="companion-emotion-status" role="status">Facial reactions use expressions supported by the current model, not the TTS voice. Independent of screen viewing. Manual expressions and tracking take priority.</p><div data-companion-port="voice"></div><div class="studio-actions" data-companion-port="speech"></div><div class="studio-actions" style="margin-top:10px"><button type="button" data-companion-action="voice-library">Voice library</button><button type="button" data-companion-action="mouth">Mouth & lip sync</button></div></section></div>
  <div data-companion-content="tools" hidden><section class="studio-card"><h3>Movement & dance</h3><div data-companion-port="dance"></div><div class="studio-actions" data-companion-port="dance-buttons"></div></section><section class="studio-card"><h3>Screen & games</h3><div class="studio-actions" data-companion-port="screen"></div><p>Screen viewing, reactions and game detection run locally and only while enabled.</p></section><section class="studio-card"><h3>Stage & extras</h3><div class="studio-actions"><button type="button" data-companion-action="stage-library">3D stages</button><button type="button" data-companion-action="prop-library">Tools &amp; Props</button><button type="button" data-companion-action="stage-items">Image &amp; Live2D items</button></div><p>Open the background panel to add scenery and items alongside your character.</p></section></div>
  <div data-companion-content="output" hidden><section class="studio-card"><h3>Virtual camera</h3><div class="studio-actions" data-companion-port="virtual-camera"></div><p>Install the Sakura camera driver here, then pick Sakura Virtual Camera in Discord, Zoom or OBS.</p></section><div data-companion-port="spout"></div></div>
  <div data-companion-content="phone" hidden><div data-companion-port="phone"></div><section class="studio-card"><h3>Use your phone camera</h3><div class="studio-actions" data-companion-port="phone-buttons"></div><p>Open Sakura Mobile, choose this PC from the list and enter its 6-digit pairing code. Keep Sakura Mobile open.</p></section></div>
- <div data-companion-content="memory" hidden><section class="studio-card"><h3>Memory & privacy</h3><div class="studio-actions" data-companion-port="memory"></div><p>Clearing memory forgets saved conversations on this computer. Imported models, voices and artwork are kept.</p></section></div>
+ <div data-companion-content="memory" hidden><section class="studio-card"><h3>Memory & privacy</h3><div class="studio-actions" data-companion-port="memory"></div><p>Clearing memory forgets saved conversations on this computer. Imported models, voices and artwork are kept.</p>
+<div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #e0e0e0;"><label style="display: block; margin-bottom: 6px; font-weight: 600; font-size: 12px;">Chat history retention</label>
+<div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;"><select id="retention-days" style="padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px; min-width: 120px; font-size: 12px;"><option value="0">Keep forever</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="90">90 days</option></select><span style="color: #666; font-size: 11px;">0 = history preserved indefinitely</span></div></div></section></div>
+<!-- Memory & budget read-outs -->
+<div style="margin-top: 12px; padding-top: 8px; border-top: 1px solid #e0e0e0; font-size: 12px;">
+  <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+    <span style="color: #555;" id="companion-budget-status">Budget: -- / --</span>
+    <span title="Procedures learned" style="color: #555; cursor: help;" id="companion-procedures-count">Procedures: 0</span>
+    <span title="Persona active" style="color: #555; cursor: help;" id="companion-persona-status">Persona: default</span>
+  </div>
+</div>
  </div></aside>
- <div id="companion-statusbar"><span class="studio-status-text" id="companion-status-text" role="status">Talk to Sakura…</span><button id="companion-vtuber-switch" type="button">VTuber mode</button><button id="companion-agent-switch" type="button">Agent mode</button></div>`;
+ <div id="companion-statusbar"><span class="studio-status-text" id="companion-status-text" role="status">Talk to Sakura…</span><div class="studio-sync-indicator" role="status" aria-label="Sync status"><span class="sync-status-text" id="sync-status-text">Sync needed</span><button class="sync-button" id="sync-button" aria-label="Manual sync">Sync</button></div><button id="companion-vtuber-switch" type="button">VTuber mode</button><button id="companion-agent-switch" type="button">Agent mode</button></div>`;
  document.body.append(root);
  installSpeakerEnrolment(root.querySelector('[data-companion-content="voice"]'));
+ installCompanionHelper();
+ installCompanionPerformance(root.querySelector('[data-companion-content="voice"]'));
+ installSmartHome(root.querySelector('[data-companion-content="memory"]'));
  const toolsContent=root.querySelector('[data-companion-content="tools"]');
  const memoryContent=root.querySelector('[data-companion-content="memory"]');
  memoryContent.append(...toolsContent.children);toolsContent.remove();
+
+// Chat retention days handler
+ const retentionSelect = byId('retention-days');
+ if (retentionSelect) {
+  retentionSelect.onchange = async event => {
+    const days = parseInt(event.target.value, 10);
+    try {
+      const response = await fetch('/api/settings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({chat_retention_days: days})
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Failed to save settings');
+      // Update local state
+      retentionSelect.value = days;
+    } catch (error) {
+      showError('Failed to save retention setting: ' + error.message);
+      // Revert to previous value
+      event.target.value = localStorage.getItem('sakura-retention-days') || '30';
+    }
+  };
+
+
+// Keep the token budget, persona profile and saved-procedure count honest.
+async function refreshCompanionReadouts() {
+  try {
+    const response = await fetch('/api/companion/status', {cache: 'no-store'});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Companion status is unavailable.');
+    const budget = data.budget || {};
+    const used = Number(budget.used_today ?? budget.used ?? 0) || 0;
+    const limit = Number(budget.daily_limit ?? budget.limit ?? 100000) || 100000;
+    const remaining = Number(budget.remaining ?? Math.max(0, limit - used)) || 0;
+    window.__sakura_budget = {...budget, used_today: used, daily_limit: limit, remaining};
+    window.__sakura_persona = data.persona || {active: false, label: 'default'};
+    const budgetEl = document.getElementById('companion-budget-status');
+    if (budgetEl) budgetEl.textContent = remaining <= 0
+      ? 'Budget exhausted (' + used + '/' + limit + ')'
+      : 'Budget: ' + used + '/' + limit + ' used, ' + remaining + ' remaining';
+    const proceduresEl = document.getElementById('companion-procedures-count');
+    if (proceduresEl) proceduresEl.textContent = 'Procedures: ' + (Number(data.procedures) || 0);
+    const personaEl = document.getElementById('companion-persona-status');
+    if (personaEl) personaEl.textContent = (data.persona?.active || (data.persona?.files || []).length)
+      ? 'Persona: ' + (data.persona.label || 'custom profile')
+      : 'Persona: default';
+  } catch (error) {
+    // The panel can load before the backend is ready; keep the last known
+    // values instead of replacing them with a scary error in a read-only line.
+    const budgetEl = document.getElementById('companion-budget-status');
+    if (budgetEl && !window.__sakura_budget) budgetEl.textContent = 'Budget: waiting for the backend';
+  }
+}
+void refreshCompanionReadouts();
+setInterval(() => void refreshCompanionReadouts(), 60000);
+
+// Restore saved preference or default to 30
+  const saved = localStorage.getItem('sakura-retention-days');
+  if (saved !== null) {
+    retentionSelect.value = saved;
+  } else {
+    retentionSelect.value = '30';
+    localStorage.setItem('sakura-retention-days', '30');
+  }
+}
  const backgroundContent=document.createElement('div');backgroundContent.dataset.companionContent='background';backgroundContent.hidden=true;
  backgroundContent.innerHTML='<section class="studio-card"><h3>Stage background</h3><div data-companion-port="background"></div><div class="studio-actions" data-companion-port="transparency"></div></section>';
  panelRoot(root).append(backgroundContent);
  const panel=byId('companion-panel'),portals=[];let active=false,currentPane='';
  const nativeModals=['settings-modal','expression-modal','tracking-modal'];
- // Resize the model editor independently of the app window and chat panel.
- for(const editorId of ['expression-modal','settings-modal']){
- const editor=byId(editorId),editorCard=editor?.querySelector('.modal-card');
- if(editorCard){
-  const handle=document.createElement('button');handle.type='button';handle.className='companion-editor-resize';
-  const title=editorId==='settings-modal'?'Settings':'Model Settings';
-  handle.setAttribute('aria-label','Resize '+title);handle.title='Drag to resize '+title;handle.textContent='↔';editorCard.append(handle);
-  let drag=null;
-  const resize=(width,height)=>{
-   const rect=editor.getBoundingClientRect();
-   const left=document.body.classList.contains('companion-panel-left');
-   const available=left?innerWidth-rect.left-12:rect.right-12;
-   editor.style.setProperty('width',Math.min(Math.max(260,width),available)+'px','important');
-   editor.style.setProperty('height',Math.min(Math.max(300,height),innerHeight-rect.top-16)+'px','important');
-   editor.style.setProperty('bottom','auto','important');
-  };
-  handle.addEventListener('pointerdown',event=>{
-   if(!active)return;const rect=editor.getBoundingClientRect();drag={x:event.clientX,y:event.clientY,width:rect.width,height:rect.height,left:document.body.classList.contains('companion-panel-left')};
-   handle.setPointerCapture(event.pointerId);event.preventDefault();
-  });
-  handle.addEventListener('pointermove',event=>{if(drag)resize(drag.width+(event.clientX-drag.x)*(drag.left?1:-1),drag.height+event.clientY-drag.y);});
-  const finish=()=>{drag=null;};handle.addEventListener('pointerup',finish);handle.addEventListener('pointercancel',finish);
-  handle.addEventListener('keydown',event=>{
-   if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;
-   const rect=editor.getBoundingClientRect();resize(rect.width+(event.key==='ArrowRight'?24:event.key==='ArrowLeft'?-24:0),rect.height+(event.key==='ArrowDown'?24:event.key==='ArrowUp'?-24:0));event.preventDefault();
-  });
-  window.addEventListener('resize',()=>{if(active&&editor.style.height){const rect=editor.getBoundingClientRect();resize(rect.width,rect.height);}});
- }
- }
+ installPanelResize(panel,'Companion panel');
+ for(const id of nativeModals)installPanelResize(byId(id),byId(id)?.querySelector('h3')?.textContent||'Settings');
  let styleRevision=0;
+ let emotionRevision=0;
  const styleButtons=[...root.querySelectorAll('[data-companion-style]')];
  function showConversationStyle(mode){for(const button of styleButtons){const on=button.dataset.companionStyle===mode;button.setAttribute('aria-checked',String(on));button.querySelector('[data-style-state]').textContent=on?'On':'Off';}byId('companion-style-status').textContent=mode==='teacher'?'Teacher: patient explanations, useful examples and step-by-step guidance.':'Friend: warm, casual conversation.';}
  async function readConversationStyle(){const revision=styleRevision;try{const response=await fetch('/api/settings');if(!response.ok)throw Error('Could not read conversation mode.');const data=await response.json();if(revision===styleRevision)showConversationStyle(data.conversation_mode||'friend');}catch(error){if(revision===styleRevision)byId('companion-style-status').textContent=error.message;}}
  async function setConversationStyle(mode){++styleRevision;for(const button of styleButtons)button.disabled=true;try{const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({conversation_mode:mode})});const data=await response.json();if(!response.ok)throw Error(data.error||'Could not save conversation mode.');showConversationStyle(mode);}catch(error){byId('companion-style-status').textContent=error.message;}finally{for(const button of styleButtons)button.disabled=false;}}
  for(const button of styleButtons)button.onclick=()=>void setConversationStyle(button.getAttribute('aria-checked')==='true'?(button.dataset.companionStyle==='friend'?'teacher':'friend'):button.dataset.companionStyle);
- const SPICE_COPY={mild:'Mild: warm and understated.',flirty:'Flirty: playful and affectionate in casual chat; factual and task answers stay plain.',bold:'Bold: confident, teasing and openly flirtatious in casual chat; serious questions and stated boundaries end it.'};
- let spiceRevision=0,emotionRevision=0;
- const spiceButtons=[...root.querySelectorAll('[data-companion-spice]')];
- function showDeliverySpice(level){for(const button of spiceButtons)button.setAttribute('aria-pressed',String(button.dataset.companionSpice===level));byId('companion-spice-status').textContent=(SPICE_COPY[level]||SPICE_COPY.mild)+' This changes only how replies are worded, never what she claims.';}
- async function readDeliverySpice(){const revision=spiceRevision,emotionRead=emotionRevision;try{const response=await fetch('/api/settings');if(!response.ok)throw Error('Could not read delivery intensity.');const data=await response.json();if(revision===spiceRevision){showDeliverySpice(data.delivery_spice||'mild');if(emotionRead===emotionRevision)byId('companion-emotion').value=data.avatar_emotion||'auto';}}catch(error){if(revision===spiceRevision)byId('companion-spice-status').textContent=error.message;}}
- async function setDeliverySpice(level){++spiceRevision;for(const button of spiceButtons)button.disabled=true;try{const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({delivery_spice:level})});const data=await response.json();if(!response.ok)throw Error(data.error||'Could not save delivery intensity.');showDeliverySpice(level);}catch(error){byId('companion-spice-status').textContent=error.message;}finally{for(const button of spiceButtons)button.disabled=false;}}
- for(const button of spiceButtons)button.onclick=()=>void setDeliverySpice(button.dataset.companionSpice);
- byId('companion-emotion').onchange=async event=>{const select=event.target,value=select.value;++emotionRevision;select.disabled=true;try{const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({avatar_emotion:value})});const data=await response.json();if(!response.ok)throw Error(data.error||'Could not save reply emotion.');window.dispatchEvent(new CustomEvent('sakura-reply-emotion',{detail:{value}}));byId('companion-emotion-status').textContent=select.value==='off'?'Reply emotions off. Lip sync and manual expressions still work.':'Reply emotion: '+select.options[select.selectedIndex].text+'. Requires a matching expression in the model.';}catch(error){byId('companion-emotion-status').textContent=error.message;}finally{select.disabled=false;}};
+ byId('companion-emotion').onchange=async event=>{const select=event.target,value=select.value;++emotionRevision;select.disabled=true;try{const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({avatar_emotion:value})});const data=await response.json();if(!response.ok)throw Error(data.error||'Could not save reply emotion.');window.dispatchEvent(new CustomEvent('sakura-reply-emotion',{detail:{value}}));byId('companion-emotion-status').textContent=select.value==='off'?'Reply emotions off. Lip sync and manual expressions still work.':'Reply emotion: '+select.options[select.selectedIndex].text+'. Requires a matching expression in the model, not the TTS voice.';}catch(error){byId('companion-emotion-status').textContent=error.message;}finally{select.disabled=false;}};
  const click=id=>byId(id)?.click();
  const setHidden=(el,hidden)=>{if(el&&el.hidden!==hidden)el.hidden=hidden;};
  function markPane(key){
@@ -96,7 +145,7 @@ export function installCompanionStudio(){
   for(const el of root.querySelectorAll('[data-companion-content]'))setHidden(el,el.dataset.companionContent!==key);
   byId('companion-panel-title').textContent=entries.find(e=>e[0]===key)?.[1]||key;markPane(key);
   if(key==='camera'){syncCameraButtons();window.dispatchEvent(new Event('sakura-camera-style-refresh'));}
-  if(key==='voice'){void readConversationStyle();void readDeliverySpice();}
+  if(key==='voice'){void readConversationStyle();}
  }
  function hideNative(except=''){
   for(const [id,close] of [['settings-modal','close-settings-btn'],['expression-modal','close-expression-modal'],['tracking-modal','close-tracking-modal']]){
@@ -150,7 +199,7 @@ export function installCompanionStudio(){
   for(const id of ['interrupt-btn'])move(byId(id),'speech');
   move(byId('dance-style')?.closest('label'),'dance');
   for(const id of ['dance-btn','dance-stop-btn'])move(byId(id),'dance-buttons');
-  for(const id of ['screen-view-btn','screen-react-btn','auto-game-btn','game-play-mode-control'])move(byId(id),'screen');
+  for(const id of ['screen-view-btn','screen-react-btn','auto-game-btn','game-play-mode-control','game-vram-auto-close-control'])move(byId(id),'screen');
   move(byId('vtuber-mode-btn'),'cohost');
   move(byId('send-model-mobile'),'phone-buttons');
   move(byId('obs-background-enabled')?.closest('.setting-group'),'background');
@@ -251,6 +300,88 @@ export function installCompanionStudio(){
  byId('companion-agent-switch').onclick=()=>click('agent-mode-toggle');
  document.addEventListener('keydown',event=>{if(active&&event.key==='Escape')closePanel();});
  new MutationObserver(()=>{syncMode();}).observe(document.body,{attributes:true,attributeFilter:['class']});
+
+// Phone sync indicator state
+let syncState = 'needed'; // 'connected' | 'needed' | 'syncing'
+let pairedPhoneIp = null;
+
+// Update sync indicator UI
+function updateSyncIndicator() {
+  const syncEl = byId('sync-status-text');
+  const syncBtn = byId('sync-button');
+  syncEl.textContent = syncState === 'connected' ? 'Connected' : 'Sync needed';
+  syncBtn.disabled = syncState === 'connected';
+  syncBtn.title = syncState === 'connected' ? 'Phone is connected' : 'Tap to sync phone chat';
+}
+
+// Manual sync button handler
+syncBtn.onclick = async () => {
+  syncBtn.disabled = true;
+  syncEl.textContent = 'Syncing...';
+  syncState = 'syncing';
+  try {
+    const response = await fetch('/api/features/conversation-sync', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({direction: 'pc_to_phone'})
+    });
+    const data = await response.json();
+    if (data.ok) {
+      syncState = 'connected';
+      pairedPhoneIp = data.paired_ip || null;
+    } else {
+      syncState = 'needed';
+      showError(data.error || 'Sync failed');
+    }
+  } catch (error) {
+    syncState = 'needed';
+    showError('Sync failed: ' + error.message);
+  }
+  updateSyncIndicator();
+};
+
+// LAN auto-detect: check if paired phone is on same LAN
+async function checkPhoneOnLan() {
+  try {
+    const response = await fetch('/api/settings');
+    const settings = await response.json();
+    if (settings.paired_phone_ip) {
+      pairedPhoneIp = settings.paired_phone_ip;
+      // Check if phone is on same LAN by comparing subnet
+      // Simple check: if both IPs start with same first 3 octets
+      const pcIp = settings.computer_ip || '127.0.0.1';
+      const pcOctets = pcIp.split('.');
+      const phoneOctets = pairedPhoneIp.split('.');
+      if (pcOctets[0] === phoneOctets[0] && pcOctets[1] === phoneOctets[1] && pcOctets[2] === phoneOctets[2]) {
+        syncState = 'connected';
+      } else {
+        syncState = 'needed';
+      }
+    } else {
+      syncState = 'needed';
+    }
+  } catch (error) {
+    syncState = 'needed';
+  }
+  updateSyncIndicator();
+}
+
+// Check phone on LAN on mount and periodically
+checkPhoneOnLan();
+setInterval(checkPhoneOnLan, 30000);
+
+// Helper to show errors
+function showError(message) {
+  const existing = document.querySelector('.sync-error-toast');
+  if (existing) existing.remove();
+  const toast = document.createElement('div');
+  toast.className = 'sync-error-toast';
+  toast.textContent = message;
+  toast.style.cssText = 'position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #ff4d4d; color: white; padding: 8px 12px; border-radius: 4px; z-index: 1000; max-width: 80%; font-size: 12px;';
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 5000);
+}
+
  syncMode();
  return {openPane,closePanel,isActive:()=>active};
 }

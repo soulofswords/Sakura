@@ -13,28 +13,59 @@ from config import (
 )
 
 
+def cached_acceleration():
+    import os
+    from pathlib import Path
+    from config import BASE_DIR
+    if (os.name != 'nt' or not os.getenv('LOCALAPPDATA') or not os.getenv('CUDA_PATH')
+            or not (BASE_DIR / 'use-ssd-cache.flag').is_file() or WHISPER_MODEL != 'base'):
+        return False
+    root = Path(os.environ['LOCALAPPDATA']) / 'SakuraFastCache'
+    return (root / 'voice-cuda' / 'cudnn-path.txt').is_file()
+
+
+def _gpu_model(factory):
+    import ctypes
+    import os
+    from pathlib import Path
+    root = Path(os.environ['LOCALAPPDATA']) / 'SakuraFastCache'
+    libs = Path((root / 'voice-cuda' / 'cudnn-path.txt').read_text().strip())
+    cuda = Path(os.environ['CUDA_PATH']) / 'bin'
+    if not libs.is_absolute() or not cuda.is_absolute():
+        raise ValueError('Absolute library paths required')
+    with os.add_dll_directory(str(libs)), os.add_dll_directory(str(cuda)):
+        handles = [ctypes.WinDLL(str(libs / name)) for name in (
+            'cudnn64_9.dll','cudnn_ops64_9.dll','cudnn_cnn64_9.dll','cudnn_adv64_9.dll')]
+        handles.extend(ctypes.WinDLL(str(cuda / name)) for name in ('cublasLt64_12.dll','cublas64_12.dll'))
+        model = factory(WHISPER_MODEL, device='cuda', compute_type='float16', local_files_only=True)
+        # Exercise the decoder without recording, saving or submitting microphone data.
+        segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32), language='en',
+                                       beam_size=1, vad_filter=False, temperature=0.0)
+        list(segments)
+        return model, handles
+
+
 class SpeechToText:
-    def __init__(self):
+    def __init__(self, *, cached_only=False, accelerate=False):
         self._transcribe_lock = threading.RLock()
         from faster_whisper import WhisperModel
-
-        print(f"  🎤 Loading Whisper ({WHISPER_MODEL}) on {WHISPER_DEVICE}...")
-        try:
-            # Reading the cached model must not depend on the hub client: huggingface_hub
-            # builds it from the proxy variables before it looks at the cache, and one
-            # malformed NO_PROXY entry (an IPv6 literal) aborts the whole load.
-            self.model = WhisperModel(
-                WHISPER_MODEL,
-                device=WHISPER_DEVICE,
-                compute_type=WHISPER_COMPUTE,
-                local_files_only=True,
-            )
-        except Exception:
-            self.model = WhisperModel(
-                WHISPER_MODEL,
-                device=WHISPER_DEVICE,
-                compute_type=WHISPER_COMPUTE,
-            )
+        self._gpu_handles = None
+        if accelerate and cached_acceleration():
+            try:
+                self.model, self._gpu_handles = _gpu_model(WhisperModel)
+            except Exception:
+                # A missing DLL or insufficient VRAM must not disable speech input.
+                self._gpu_handles = None
+        if not self._gpu_handles:
+            try:
+                self.model = WhisperModel(WHISPER_MODEL, device=WHISPER_DEVICE,
+                                          compute_type=WHISPER_COMPUTE, local_files_only=True)
+            except Exception:
+                if cached_only:
+                    raise
+                self.model = WhisperModel(WHISPER_MODEL, device=WHISPER_DEVICE,
+                                          compute_type=WHISPER_COMPUTE)
+        print("  Whisper device:", self.model.model.device, flush=True)
         print("  🎤 Whisper ready!")
         # Speech recognition remains usable even if the optional silence
         # detector cannot load (for example after a broken package install).
@@ -85,7 +116,16 @@ class SpeechToText:
     # ── transcription ──────────────────────────────────────────
     def transcribe(self, audio: np.ndarray, language=None) -> str:
         with self._transcribe_lock:
-            return self._transcribe(audio,language)
+            try:
+                return self._transcribe(audio,language)
+            except (RuntimeError, OSError):
+                if not getattr(self, '_gpu_handles', None):
+                    raise
+                from faster_whisper import WhisperModel
+                self.model = WhisperModel(WHISPER_MODEL, device='cpu', compute_type='int8',
+                                          local_files_only=True)
+                self._gpu_handles = None
+                return self._transcribe(audio,language)
 
     def _transcribe(self, audio: np.ndarray, language=None) -> str:
         if audio.size == 0:

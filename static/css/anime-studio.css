@@ -1,0 +1,247 @@
+/* Sakura's blossom identity, shared by the two desktop studio shells. */
+html[data-ui-theme="light"] body:is(.companion-ui-active,.studio-ui-active,:has(#agent-studio-nav)) {
+ --ui-card:#fffafc;
+ --ui-wash:#f9f0f5;
+ --ui-input:#ffffff;
+ --ui-ink:#493443;
+ --ui-muted:#785f70;
+ --ui-line:#e8d3df;
+ --ui-button:#f9e2ed;
+ --ui-accent:#a13464;
+ --ui-stage:#f5edf3;
+ --blossom-shadow:0 12px 36px #64364b14;
+}
+html[data-ui-theme="dark"] body:is(.companion-ui-active,.studio-ui-active,:has(#agent-studio-nav)) {
+ --ui-card:#251b2d;
+ --ui-wash:#1c1423;
+ --ui-input:#302439;
+ --ui-ink:#fff0f8;
+ --ui-muted:#ccb6c8;
+ --ui-line:#4c354d;
+ --ui-button:#442b43;
+ --ui-accent:#ff9ec8;
+ --ui-stage:#120b18;
+ --blossom-shadow:0 12px 36px #08050d38;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) {
+ --studio-ink:var(--ui-ink);
+ --studio-muted:var(--ui-muted);
+ --studio-card:var(--ui-card);
+ --studio-wash:var(--ui-wash);
+ --studio-line:var(--ui-line);
+ --text-primary:var(--ui-ink);
+ --text-muted:var(--ui-muted);
+ --sakura-pink:var(--ui-accent);
+ --sakura-glow:transparent;
+ --bg-grad-1:var(--ui-stage);
+ --bg-grad-2:var(--ui-stage);
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) #top-bar {
+ background:var(--ui-card)!important;
+ border-bottom:1px solid var(--ui-line)!important;
+ box-shadow:none;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) #brand-title {
+ font-family:var(--font-heading);
+ font-size:16px;
+ letter-spacing:-.4px;
+ color:var(--ui-ink)!important;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) #top-bar .badge {
+ color:var(--ui-accent)!important;
+ background:var(--ui-button)!important;
+ border-radius:6px;
+ letter-spacing:.06em;
+ font-size:9px;
+}
+html[data-ui-theme] :is(#companion-dock,#studio-dock) {
+ left:12px;
+ top:68px;
+ bottom:94px;
+ width:82px;
+ gap:4px;
+ padding:7px;
+ border:1px solid var(--ui-line);
+ border-radius:24px;
+ background:var(--ui-card);
+ box-shadow:var(--blossom-shadow);
+ overflow-y:auto;
+ overflow-x:hidden;
+ scrollbar-width:none;
+ pointer-events:auto;
+}
+html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button {
+ width:66px;
+ height:62px;
+ min-height:62px;
+ flex:0 0 62px;
+ display:flex;
+ flex-direction:column;
+ justify-content:center;
+ gap:4px;
+ padding:6px 3px;
+ border:1px solid transparent;
+ border-radius:15px;
+ background:transparent;
+ color:var(--ui-muted);
+ box-shadow:none;
+ transform:none;
+ transition:background .15s,border-color .15s;
+}
+html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button svg {
+ width:22px;
+ height:22px;
+ flex-shrink:0;
+ stroke-width:1.6;
+}
+html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button::after {
+ content:attr(data-label);
+ position:static;
+ transform:none;
+ visibility:visible;
+ opacity:1;
+ display:block;
+ width:62px;
+ padding:0;
+ color:inherit;
+ background:transparent;
+ border:0;
+ box-shadow:none;
+ font:500 10px/1.2 var(--font-ui);
+ text-align:center;
+ white-space:normal;
+ overflow-wrap:normal;
+}
+html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button:is(:hover,[aria-pressed="true"]) {
+ color:var(--ui-accent);
+ background:var(--ui-button);
+ border-color:var(--ui-line);
+ outline:none;
+ box-shadow:none;
+ transform:none;
+}
+html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button:focus-visible {
+ outline:2px solid var(--ui-accent);
+ outline-offset:-3px;
+}
+html[data-ui-theme] :is(#companion-panel,#studio-panel) {
+ border-radius:22px 22px 16px 16px;
+ border-color:var(--ui-line);
+ box-shadow:var(--blossom-shadow);
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) .studio-docked .modal-card {
+ border-radius:22px 22px 16px 16px!important;
+ border-color:var(--ui-line)!important;
+ box-shadow:var(--blossom-shadow)!important;
+}
+html[data-ui-theme] :is(.studio-panel-header,.studio-docked .modal-header) {
+ padding:21px 20px 18px;
+ border-bottom:1px solid var(--ui-line);
+}
+html[data-ui-theme] :is(.studio-panel-header,.studio-docked .modal-header) :is(h2,h3) {
+ font-family:var(--font-heading);
+ font-size:22px;
+ font-weight:600;
+ color:var(--ui-ink)!important;
+}
+html[data-ui-theme] .studio-panel-header small {
+ color:var(--ui-accent);
+ font-size:9px;
+ letter-spacing:.16em;
+}
+html[data-ui-theme] :is(#companion-panel,#studio-panel) .studio-card {
+ padding:18px;
+ border:1px solid var(--ui-line);
+ border-radius:16px 16px 16px 5px;
+ margin-bottom:14px;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) :is(.studio-panel-body,.studio-docked .modal-body,.studio-docked .tab-content) {
+ scrollbar-color:var(--ui-line) transparent;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) :is(.modal-card,#companion-panel,#studio-panel) button:not(.close-btn):not(.studio-background-swatch):not(.studio-panel-resize):not(.model-panel-resize):not(.model-panel-resize-side) {
+ border-radius:10px;
+ min-height:36px;
+ box-shadow:none;
+}
+html[data-ui-theme] :is(#companion-panel,#studio-panel,.modal-card) .studio-panel-resize {
+ min-height:0;
+ border-radius:5px;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) :is(.modal-card,#companion-panel,#studio-panel) button:not(:disabled):hover {
+ border-color:var(--ui-accent)!important;
+ box-shadow:none;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) :is(.modal-card,#companion-panel,#studio-panel) :is(input[type=text],input[type=password],input[type=url],input[type=number],select,textarea) {
+ border-radius:10px;
+ border-color:var(--ui-line)!important;
+}
+html[data-ui-theme] body:is(.companion-ui-active,.studio-ui-active) :is(input[type=checkbox],input[type=range]) {
+ accent-color:var(--ui-accent);
+}
+html[data-ui-theme] body.companion-ui-active :is(#companion-panel,#settings-modal) [aria-checked="true"] .conversation-switch-track {
+ background:var(--ui-accent);
+}
+html[data-ui-theme] body.companion-ui-active #chat-panel {
+ border-radius:20px 20px 20px 6px;
+ box-shadow:var(--blossom-shadow);
+}
+html[data-ui-theme] body.companion-ui-active #chat-panel .panel-header {
+ background:var(--ui-card);
+ padding:13px 14px;
+}
+html[data-ui-theme] body.companion-ui-active #chat-panel .message.sakura {
+ background:var(--ui-wash);
+ border-radius:14px 14px 14px 4px;
+}
+html[data-ui-theme] body.companion-ui-active #chat-panel .message.user {
+ background:var(--ui-button);
+ border-radius:14px 14px 4px 14px;
+}
+html[data-ui-theme] :is(#studio-statusbar,#companion-statusbar) :is(button,.studio-status-text) {
+ border-radius:10px;
+ border-color:var(--ui-line)!important;
+ background:var(--ui-card)!important;
+ color:var(--ui-ink)!important;
+}
+html[data-ui-theme] #studio-start-tracking {
+ background:var(--ui-button)!important;
+ color:var(--ui-accent)!important;
+ font-weight:700;
+}
+@media(max-height:760px),(max-width:650px) {
+ html[data-ui-theme] :is(#companion-dock,#studio-dock) {
+  width:60px;
+  padding:5px;
+  border-radius:19px;
+  top:62px;
+  bottom:110px;
+ }
+ html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button {
+  width:48px;height:46px;min-height:46px;flex-basis:46px;padding:8px;
+ }
+ html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button::after {display:none}
+}
+@media(prefers-reduced-motion:reduce) {
+ html[data-ui-theme] :is(#companion-dock,#studio-dock) .studio-dock-button {transition:none}
+}
+html[data-ui-theme] body:has(#agent-studio-nav) {
+ --ag-bg:var(--ui-wash);
+ --ag-card:var(--ui-card);
+ --ag-code:var(--ui-wash);
+ --ag-line:var(--ui-line);
+ --ag-input:var(--ui-input);
+ --ag-input-line:var(--ui-line);
+ --ag-input-ink:var(--ui-ink);
+ --ag-button:var(--ui-button);
+ --ag-button-hover:var(--ui-wash);
+ --ag-button-line:var(--ui-line);
+ --ag-button-ink:var(--ui-accent);
+ --ag-accent:var(--ui-accent);
+ --ag-ink:var(--ui-ink);
+ --ag-muted:var(--ui-muted);
+ --ag-muted2:var(--ui-muted);
+ --ag-label:var(--ui-muted);
+ --ag-link:var(--ui-accent);
+ --ag-summary:var(--ui-ink);
+ --ag-shadow:var(--blossom-shadow);
+}

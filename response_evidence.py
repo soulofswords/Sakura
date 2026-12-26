@@ -109,6 +109,15 @@ def conversational_request(text):
     from dance_commands import dance_action, hand_action
     from avatar_gestures import laugh_request, conversational_gesture
     from singing import requested
+    # Speech recognition commonly punctuates greetings as two sentences.
+    # Match the entire utterance so a following factual request still reaches search.
+    if re.fullmatch(
+            r"\s*(?:(?:hi+|hey|hello|good\s+(?:morning|afternoon|evening|night))"
+            r"(?:[,.! ]+(?:sakura|sir|ma['’]?am|madam|there))?[,.!?\s]+)?"
+            r"(?:how\s+(?:are|r)\s+(?:you|u)(?:\s+(?:doing|feeling))?(?:\s+(?:today|now))?"
+            r"|how['’]s\s+(?:it\s+going|your\s+day(?:\s+going)?))"
+            r"(?:[, ]+(?:sakura|sir|ma['’]?am|madam))?[.!?\s]*", text, re.I):
+        return True
     if dance_action(text) or hand_action(text) or laugh_request(text) or requested(text):
         return True
     if conversational_gesture(text,'Your heart means a lot.'):
@@ -272,17 +281,38 @@ def _search_query(text, name=''):
     return re.sub(r'\s+', ' ', query).strip(' .!?')[:160]
 
 
+def local_arithmetic(text):
+    # Exclude only self-contained numeric questions, never requests for live data.
+    return bool(re.fullmatch(
+        r'\s*(?:(?:what (?:is|are)|calculate|compute|solve)\s+)?'
+        r'[+-]?\d+(?:\.\d+)?(?:\s*(?:[+*/×÷-]|plus|minus|times|divided by|multiplied by)\s*[+-]?\d+(?:\.\d+)?)+'
+        r'[?.!\s]*(?:(?:reply|answer|respond) (?:only )?(?:with )?(?:just )?(?:the )?(?:number|answer|result)(?: only)?[.!\s]*)?',
+        text, re.I))
+
+
+def _routine_advice(text):
+    """A request for suggestions isn't a request for a dictionary or web source."""
+    if high_risk_topic(text) or SENSITIVE_TOPICS.search(text) or re.search(
+            r'\b(?:search|check|verify|research|look up|sources?|web|online|cite|references?|evidence|latest|current|price|buy|review|compare|safety|safe)\b', text, re.I):
+        return False
+    return bool(re.match(
+        r"^\s*(?:what(?:'s| is| are)\s+(?:(?:a|an|some|one|two|three|the)\s+)?"
+        r"(?:simple|easy|quick|practical|good|creative|fun)\s+(?:ways?|tips?|ideas?)\s+(?:to|for)\b"
+        r"|(?:give me|suggest|share)\s+(?:(?:a|an|some|one|two|three|\d+)\s+)?"
+        r"(?:(?:simple|easy|quick|practical|good|creative|fun)\s+)?(?:tips?|ideas?|ways?)\s+(?:to|for)\b)", text, re.I))
+
+
 def web_context(text, credentials=None, name=''):
     """Web evidence for the generation path, or an unverified-answer warning.
 
     Returns '' when the question must never leave the device; social, personal,
     creative and high-stakes questions are refused before any network call.
     """
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str) or not text.strip() or local_arithmetic(text):
         return ''
     if PRIVATE_MARKERS.search(REQUEST_ME.sub(' ', text)) or SENSITIVE_TOPICS.search(text) or CREATIVE_TASKS.search(text):
         return ''
-    if conversational_request(text) or medium_conversation(text) or not FACT_SEEKING.search(text):
+    if conversational_request(text) or medium_conversation(text) or _routine_advice(text) or not FACT_SEEKING.search(text):
         return ''
     query = _search_query(text, name)
     if len(query) < 8:
@@ -292,6 +322,8 @@ def web_context(text, credentials=None, name=''):
         cached = _lookup_cache.get(query)
     if cached and now - cached[0] < LOOKUP_TTL:
         return cached[1]
+    if callable(credentials):
+        credentials = credentials()
     found = _lookup(query, credentials)
     if found is _BUSY:
         return ''
@@ -314,7 +346,7 @@ def web_context(text, credentials=None, name=''):
 
 def web_retrieve(text):
     """General reference retrieval only. Current/product/high-stakes claims need dedicated sources."""
-    if high_risk_topic(text):
+    if high_risk_topic(text) or local_arithmetic(text) or _routine_advice(text):
         return None
     # Only explicit public-reference questions may leave the device. Do not
     # turn private PC/file/memory questions or arbitrary dialogue into searches.
@@ -399,7 +431,7 @@ def retrieve(text, settings, memory=(), allow_actions=True):
                             [{'title':'Your recorded statement (not independently verified)', 'url':LOCAL_SOURCES['confirmed user memory'], 'kind':'tool'}], 'confirmed user memory')
     if conversational_request(text) or medium_conversation(text):
         return None
-    return web_retrieve(text) or Evidence(UNKNOWN, method='no sufficient evidence')
+    return (web_retrieve(text) if settings.get('web_search_enabled', True) else None) or Evidence(UNKNOWN, method='no sufficient evidence')
 
 
 def generated_reply_allowed(reply, question):

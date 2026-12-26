@@ -123,6 +123,42 @@ export function filterFingerValue(previous, target, delta) {
     const alpha = 1 - Math.exp(-2 * Math.PI * cutoff * clamp(delta, 0, .1));
     return previous + change * alpha;
 }
+// Shared torso-lean kernel. PMX/VRM bones and Live2D body angles both read
+// this calibrated shoulder/hip lean so tracking feels the same across rigs.
+// `state` keeps the lazy shoulder/body neutrals; calibrate() clears them.
+export function torsoLean(pose, state, sign) {
+    const posePoints = pose?.landmarks || [];
+    const poseWorld = pose?.world || [];
+    const leanPoints = poseWorld.length >= 25 ? poseWorld : posePoints;
+    const finitePoint = p => p && ['x','y','z'].every(k => Number.isFinite(p[k]));
+    const shouldersValid = [11,12].every(i => posePoints[i] && (posePoints[i].visibility ?? 1) > .65);
+    const visibleTorso = poseWorld.length >= 25 && shouldersValid &&
+        [23,24].every(i => finitePoint(leanPoints[i]) && posePoints[i] && (posePoints[i].visibility ?? 1) > .8);
+    let pitch = 0, roll = 0;
+    // Shoulder slope stays observable in seated/upper-body views; hidden hips
+    // must not disable sideways lean or supply invented depth.
+    if (shouldersValid && [11,12].every(i => finitePoint(leanPoints[i]))) {
+        const left = posePoints[11], right = posePoints[12];
+        const width = Math.abs(right.x - left.x);
+        if (width > .04) {
+            const slope = -Math.atan2(right.y - left.y, width);
+            state.shoulderNeutral ??= slope;
+            roll = clamp((slope - state.shoulderNeutral) * sign, -.3, .3);
+        }
+    }
+    if (visibleTorso) {
+        const mid = (a,b,k) => (leanPoints[a][k] + leanPoints[b][k]) * .5;
+        const dy = mid(23,24,'y') - mid(11,12,'y');
+        const dx = mid(11,12,'x') - mid(23,24,'x');
+        const dz = mid(11,12,'z') - mid(23,24,'z');
+        if (Math.abs(dy) > .04) {
+            const raw = {pitch: Math.atan2(-dz, Math.abs(dy)), roll: Math.atan2(dx, Math.abs(dy))};
+            state.bodyNeutral ||= raw;
+            pitch = clamp(raw.pitch - state.bodyNeutral.pitch, -.25, .25);
+        }
+    }
+    return {pitch, roll, shouldersValid, visibleTorso};
+}
 export default class AvatarRetarget {
     constructor(viewer) {
         this.viewer = viewer;
@@ -198,7 +234,7 @@ export default class AvatarRetarget {
         this.weights = {};
         this.calibrated = false;
         this.trackedRotations = {};
-        this.faceNeutral = {leftEye:.28,rightEye:.28,mouth:.025,jaw:0};
+        this.faceNeutral = {leftEye:.28,rightEye:.28,mouth:.025,jaw:0,pucker:0,funnel:0};
         this._clearHandState();
     }
     _clearHandState() {
@@ -231,6 +267,8 @@ export default class AvatarRetarget {
         if (mouth!==null && (captureMouth || (scores.jawOpen||0)<.2)) this.faceNeutral.mouth=clamp(mouth,0,.6);
         if(captureMouth && points?.length){
             this.faceNeutral.jaw=clamp(scores.jawOpen||0,0,.95);
+            this.faceNeutral.pucker=clamp(scores.mouthPucker||0,0,1);
+            this.faceNeutral.funnel=clamp(scores.mouthFunnel||0,0,1);
             for(const name of new Set(['A','jawOpen',...this.mouthMorphs])){
                 this.weights[name]=0;this.viewer.setMorph(name,0);
             }
@@ -378,6 +416,8 @@ export default class AvatarRetarget {
         if (!this.calibrated && face?.landmarks?.length) this.calibrate(sample,false);
         const scores = Object.fromEntries((face?.blendshapes || []).map(b=>[b.categoryName,clamp(b.score)]));
         scores.jawOpen=clamp(((scores.jawOpen||0)-(this.faceNeutral.jaw||0))/Math.max(.05,1-(this.faceNeutral.jaw||0)));
+        scores.mouthPucker=clamp(((scores.mouthPucker||0)-(this.faceNeutral.pucker||0))/Math.max(.05,1-(this.faceNeutral.pucker||0)));
+        scores.mouthFunnel=clamp(((scores.mouthFunnel||0)-(this.faceNeutral.funnel||0))/Math.max(.05,1-(this.faceNeutral.funnel||0)));
         const morph = (name,value, responseSeconds=.07) => {
             if(this.viewer.mouthOptions?.source==='both'&&['A','I','U','E','O'].includes(name))value=Math.max(value,this.viewer.microphoneMouthWeights?.[name]||0);
             if (!name) return;
@@ -479,7 +519,8 @@ export default class AvatarRetarget {
         const pose=poseTracking ? sample.pose : null;
         const posePoints=pose?.landmarks || [];
         const poseWorld=pose?.world || [];
-        const poseShouldersValid=[11,12].every(i=>posePoints[i] && (posePoints[i].visibility ?? 1) > .65);
+        const lean=torsoLean(pose,this,sign);
+        const poseShouldersValid=lean.shouldersValid,visibleTorso=lean.visibleTorso;
         let poseScale=this.height;
         let poseDepthScale=this.height;
         if(poseShouldersValid && bones.leftArm && bones.rightArm) {
@@ -490,36 +531,7 @@ export default class AvatarRetarget {
             const worldWidth=poseWorld[11] && poseWorld[12] ? new THREE.Vector3(poseWorld[11].x-poseWorld[12].x,poseWorld[11].y-poseWorld[12].y,poseWorld[11].z-poseWorld[12].z).length() : 0;
             if(avatarWidth>1e-4 && worldWidth>1e-4) poseDepthScale=avatarWidth/worldWidth;
         }
-        const leanPoints=poseWorld.length>=25?poseWorld:posePoints;
-        const finitePoint=p=>p&&['x','y','z'].every(k=>Number.isFinite(p[k]));
-        const visibleTorso=poseWorld.length>=25&&poseShouldersValid&&[23,24].every(i=>finitePoint(leanPoints[i])&&posePoints[i]&&(posePoints[i].visibility??1)>.8);
-        let pitch=0,roll=0,vertical=0;
-        // Shoulder slope remains observable in seated/upper-body camera views.
-        // Hidden hips must not disable sideways lean or supply invented depth.
-        if(poseShouldersValid&&[11,12].every(i=>finitePoint(leanPoints[i]))){
-            const left=posePoints[11],right=posePoints[12];
-            const width=Math.abs(right.x-left.x);
-            if(width>.04){
-                const slope=-Math.atan2(right.y-left.y,width);
-                this.shoulderNeutral ??= slope;
-                roll=clamp((slope-this.shoulderNeutral)*sign,-.3,.3);
-            }
-        }
-        // Match Live2D ParamAngleY: up/down comes from the calibrated face
-        // angle, not image-space shoulder translation. No camera-driven lift.
-        if(visibleTorso){
-            const mid=(a,b,k)=>(leanPoints[a][k]+leanPoints[b][k])*.5;
-            const dy=mid(23,24,'y')-mid(11,12,'y');
-            const dx=mid(11,12,'x')-mid(23,24,'x');
-            const dz=mid(11,12,'z')-mid(23,24,'z');
-            if(Math.abs(dy)>.04){
-                const raw={pitch:Math.atan2(-dz,Math.abs(dy)),roll:Math.atan2(dx,Math.abs(dy))};
-                this.bodyNeutral ||= raw;
-                pitch=clamp(raw.pitch-this.bodyNeutral.pitch,-.25,.25);
-                // Keep the same shoulder roll source when hips enter/leave view.
-                // Switching between torso-axis and shoulder angles caused jumps.
-            }
-        }
+        let pitch=lean.pitch,roll=lean.roll,vertical=0;
         // Include the head-to-torso contribution in the same stationary
         // hold. Previously head pitch bypassed it and reintroduced jitter.
         const quiet=(value,threshold)=>Math.sign(value)*Math.max(0,Math.abs(value)-threshold);

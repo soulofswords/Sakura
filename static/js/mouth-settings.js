@@ -3,18 +3,24 @@ export function installMouthSettings(getViewer,getKey,getMic=()=> '') {
     const combinedToggle=document.getElementById('mouth-combined-enabled');
     const defaults={source:'webcam',gain:1,cutoff:.01,smoothing:.08,mode:'simple',mapping:{}};
     let config={...defaults,mapping:{}},stream=null,context=null,frame=null,generation=0;
+    let storageNotice='';
+    const showStatus=text=>{status.textContent=text+storageNotice;};
     const storage=()=> 'sakura_mouth:'+getKey();
     const controls={gain:document.getElementById('mouth-gain'),cutoff:document.getElementById('mouth-cutoff'),smoothing:document.getElementById('mouth-smoothing')};
-    const apply=()=>{
+    const apply=(persist=true)=>{
         const v=getViewer();if(!v)return;
         v.mouthOptions=config;
         v.setTrackingMouthEnabled?.(['webcam','both'].includes(config.source)&&!v.voiceChangerActive);
         combinedToggle.checked=config.source==='both'&&Boolean(stream);
-        localStorage.setItem(storage(),JSON.stringify(config));
+        if(persist){
+            try{localStorage.setItem(storage(),JSON.stringify(config));storageNotice='';}
+            catch{storageNotice=' Browser storage could not save these settings. They are active for this session.';}
+            showStatus('Mouth settings applied.');
+        }
     };
-    async function stop(){++generation;if(frame)cancelAnimationFrame(frame);frame=null;stream?.getTracks().forEach(t=>t.stop());stream=null;combinedToggle.checked=false;const v=getViewer();if(v)v.microphoneMouthWeights=null;const old=context;context=null;await old?.close().catch(()=>{});v?.resetMouth();status.textContent='Microphone lip sync stopped.';}
+    async function stop(){++generation;if(frame)cancelAnimationFrame(frame);frame=null;stream?.getTracks().forEach(t=>t.stop());stream=null;combinedToggle.checked=false;const v=getViewer();if(v)v.microphoneMouthWeights=null;const old=context;context=null;await old?.close().catch(()=>{});v?.resetMouth();showStatus('Microphone lip sync stopped.');}
     const refresh=()=>{
-        void stop();try{const saved=JSON.parse(localStorage.getItem(storage())||'{}');config={...defaults,...saved,mapping:{...(saved.mapping||{})}};}catch(_){config={...defaults,mapping:{}};}
+        storageNotice='';void stop();try{const saved=JSON.parse(localStorage.getItem(storage())||'{}');config={...defaults,...saved,mapping:{...(saved.mapping||{})}};}catch(_){config={...defaults,mapping:{}};}
         source.value=config.source;document.getElementById('mouth-method').value=config.mode;
         for(const [key,input]of Object.entries(controls))input.value=config[key];
         const list=document.getElementById('mouth-mapping');list.replaceChildren();
@@ -24,7 +30,7 @@ export function installMouthSettings(getViewer,getKey,getMic=()=> '') {
             const names=getViewer()?.live2d?Array.from(getViewer().live2d.avatar.internalModel.coreModel._model.parameters.ids):getViewer()?.allMorphNames||[];
             names.forEach(name=>select.add(new Option(name,name)));select.value=config.mapping[vowel]||'';
             select.onchange=()=>{getViewer()?.resetMouth();config.mapping[vowel]=select.value;apply();};label.append(select);list.append(label);
-        }apply();
+        }apply(false);
     };
     source.onchange=()=>{void stop();config.source=source.value;apply();};
     combinedToggle.onchange=async()=>{
@@ -48,7 +54,7 @@ export function installMouthSettings(getViewer,getKey,getMic=()=> '') {
             stream=acquired;context=new (window.AudioContext||window.webkitAudioContext)();await context.resume();
             const analyser=context.createAnalyser();analyser.fftSize=1024;context.createMediaStreamSource(stream).connect(analyser);
             const time=new Float32Array(1024),frequency=new Uint8Array(analyser.frequencyBinCount);let last=performance.now(),level=0;
-            source.value=config.source=desiredSource;apply();status.textContent='Microphone lip sync on. Audio is analyzed locally; no playback or AI reply.';
+            source.value=config.source=desiredSource;apply();showStatus('Microphone lip sync on. Audio is analyzed locally; no playback or AI reply.');
             const loop=()=>{
                 if(token!==generation)return;const now=performance.now(),dt=Math.min(.1,(now-last)/1000);last=now;
                 analyser.getFloatTimeDomainData(time);let power=0;for(const n of time)power+=n*n;

@@ -2,7 +2,6 @@
 import secrets
 import copy
 from datetime import datetime,timedelta
-from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter,Depends,HTTPException,Request
@@ -366,6 +365,18 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
 
     @router.get('/api/agent/tasks/{identifier}',dependencies=guard)
     async def task_state(identifier:str):return await call(runtime.state,identifier)
+
+    @router.get('/api/agent/tasks/{identifier}/screenshot/{step_id}', dependencies=guard)
+    async def task_screenshot(identifier:str,step_id:str):
+        try:run=await call(runtime.state,identifier)
+        except HTTPException:raise HTTPException(404,'Screenshot not found.') from None
+        import agent_computer_use
+        path=agent_computer_use.screenshot_for_step(run,step_id)
+        if path is None:raise HTTPException(404,'Screenshot not found.')
+        try:image=await run_in_threadpool(path.read_bytes)
+        except OSError:raise HTTPException(404,'Screenshot not found.') from None
+        return Response(image, media_type='image/png', headers={
+            'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'})
 
     @router.get('/api/agent/history/search',dependencies=guard)
     async def history_search(q:str):return await call(runtime.history.search,q)

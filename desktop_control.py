@@ -1,10 +1,13 @@
-"""Voice-reachable desktop input on Windows, synthesised with SendInput. Always reviewable first."""
+"""Voice-reachable desktop input on Windows and macOS. Always reviewable first."""
 import ctypes
 import re
 import sys
 import time
 
+import macos_support
+
 _IS_WINDOWS = sys.platform == 'win32'
+_IS_MAC = sys.platform == 'darwin'
 
 _LEAD = (r'^(?:(?:hey|ok(?:ay)?|alright|so|then)[,!. ]+)*'
          r'(?:(?:sakura|assistant)[,!. ]+)*'
@@ -12,7 +15,8 @@ _LEAD = (r'^(?:(?:hey|ok(?:ay)?|alright|so|then)[,!. ]+)*'
          r'i want (?:you|u) to|go ahead and|try to)[,!. ]+)*')
 
 _KEYS = {
-    'ctrl': 0x11, 'control': 0x11, 'alt': 0x12, 'shift': 0x10, 'win': 0x5B, 'windows': 0x5B,
+    'ctrl': 0x11, 'control': 0x11, 'alt': 0x12, 'option': 0x12, 'shift': 0x10,
+    'win': 0x5B, 'windows': 0x5B, 'cmd': 0x5B, 'command': 0x5B, 'meta': 0x5B,
     'enter': 0x0D, 'return': 0x0D, 'tab': 0x09, 'esc': 0x1B, 'escape': 0x1B, 'space': 0x20,
     'backspace': 0x08, 'delete': 0x2E, 'del': 0x2E, 'insert': 0x2D, 'home': 0x24, 'end': 0x23,
     'pageup': 0x21, 'pgup': 0x21, 'pagedown': 0x22, 'pgdn': 0x22,
@@ -32,7 +36,7 @@ _KEYS.update({f'f{number}': 0x6F + number for number in range(1, 25)})
 
 _MOUSE_MOVE, _MOUSE_LEFT_DOWN, _MOUSE_LEFT_UP = 0x0001, 0x0002, 0x0004
 _MOUSE_RIGHT_DOWN, _MOUSE_RIGHT_UP = 0x0008, 0x0010
-_MOUSE_WHEEL, _MOUSE_ABSOLUTE = 0x0800, 0x8000
+_MOUSE_WHEEL, _MOUSE_ABSOLUTE, _MOUSE_VIRTUALDESK = 0x0800, 0x8000, 0x4000
 _KEY_UP, _KEY_UNICODE = 0x0002, 0x0004
 _WHEEL_DELTA = 120
 _GA_ROOT = 2
@@ -57,7 +61,9 @@ def _is_stopwords(label):
 
 
 def available():
-    return _IS_WINDOWS
+    if _IS_WINDOWS:
+        return True
+    return _IS_MAC and macos_support.input_ready()
 
 
 def mark_target(text=''):
@@ -167,7 +173,7 @@ def needs_review(text):
     return parse_command(text) is not None
 
 
-def _key_codes(combo):
+def _key_names(combo):
     value = re.sub(r'\s+plus\s+', '+', str(combo).strip(), flags=re.I)
     value = re.sub(r'\bpage up\b', 'pageup', value, flags=re.I)
     value = re.sub(r'\bpage down\b', 'pagedown', value, flags=re.I)
@@ -175,8 +181,12 @@ def _key_codes(combo):
     parts = [part for part in re.split(r'\s*\+\s*|\s+', value) if part]
     if not parts or len(parts) > 4:
         raise ValueError('Use up to four keys, for example ctrl plus s.')
+    return parts
+
+
+def _key_codes(combo):
     codes = []
-    for part in parts:
+    for part in _key_names(combo):
         key = part.lower()
         if key in _KEYS:
             codes.append(_KEYS[key])
@@ -236,9 +246,33 @@ def _key(vk, flags=0, scan=0):
 
 
 def screen_size():
+    if _IS_WINDOWS:
+        return ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+    if _IS_MAC:
+        layout = macos_support.displays()
+        primary = next((item for item in layout if item.get('primary')), layout[0])
+        return int(primary['width']), int(primary['height'])
+    raise OSError('Desktop input is available on Windows and macOS only.')
+
+
+def desktop_bounds():
+    """Virtual desktop bounds (left, top, width, height), including negative monitor origins."""
     if not _IS_WINDOWS:
         raise OSError('Desktop input is available on Windows only.')
-    return ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+    user32 = ctypes.windll.user32
+    left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    width, height = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    if width <= 0 or height <= 0:
+        return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    return int(left), int(top), int(width), int(height)
+
+
+def screen_bounds():
+    if _IS_WINDOWS:
+        return desktop_bounds()
+    if _IS_MAC:
+        return macos_support.combined_bounds(macos_support.displays())
+    raise OSError('Desktop input is available on Windows and macOS only.')
 
 
 def _root_under(x, y):
@@ -266,21 +300,136 @@ def _guard_point(x, y):
         raise ValueError('A different window is now where you asked me to click, so nothing was clicked.')
 
 
-def click(x, y, button='left', times=1):
+def pointer_position():
+    if _IS_WINDOWS:
+        point = _POINT()
+        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+            raise OSError('I could not read the current pointer position.')
+        return int(point.x), int(point.y)
+    if _IS_MAC:
+        return macos_support.cursor_pixel()
+    raise OSError('Desktop input is available on Windows and macOS only.')
+
+
+def _smooth(progress):
+    """Smoothstep easing so pointer motion starts and ends gently."""
+    value = max(0.0, min(1.0, float(progress)))
+    return value * value * (3 - 2 * value)
+
+
+def _lerp_point(start, end, progress):
+    eased = _smooth(progress)
+    return (int(round(start[0] + (end[0] - start[0]) * eased)),
+            int(round(start[1] + (end[1] - start[1]) * eased)))
+
+
+def _inside(bounds, x, y):
+    left, top, width, height = bounds
+    return left <= x < left + width and top <= y < top + height
+
+
+def _absolute_move(x, y, bounds=None):
+    if _IS_WINDOWS:
+        left, top, width, height = bounds or desktop_bounds()
+        _send(_mouse(_MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUALDESK,
+                     int(round((x - left) * 65535 / max(1, width - 1))),
+                     int(round((y - top) * 65535 / max(1, height - 1)))))
+        return
+    if _IS_MAC:
+        macos_support.move_cursor(x, y)
+        return
+    raise OSError('Desktop input is available on Windows and macOS only.')
+
+
+def move_to(x, y, duration=0.14):
+    """Glide the pointer to a screen point, checking bounds first."""
+    x, y = int(x), int(y)
+    bounds = screen_bounds()
+    width, height = bounds[2], bounds[3]
+    if not _inside(bounds, x, y):
+        raise ValueError('That point is outside this screen. Nothing moved.')
+    _guard_point(x, y)
+    start = pointer_position()
+    duration = max(0.0, min(5.0, float(duration or 0)))
+    if duration <= 0 or start == (x, y):
+        _absolute_move(x, y, bounds)
+        return
+    steps = max(2, min(48, int(duration / 0.015) or 2))
+    for index in range(1, steps + 1):
+        point = _lerp_point(start, (x, y), index / steps)
+        _absolute_move(point[0], point[1], bounds)
+        time.sleep(duration / steps)
+
+
+def click(x, y, button='left', times=1, duration=0.14):
     x, y = int(x), int(y)
     try:
         press_flag, release_flag = _BUTTONS[str(button or 'left')]
     except KeyError:
         raise ValueError('I can only click with the left or right button.')
-    width, height = screen_size()
-    if not (0 <= x < width and 0 <= y < height):
+    if not _inside(screen_bounds(), x, y):
         raise ValueError('That point is outside this screen. Nothing was clicked.')
     _guard_point(x, y)
-    _send(_mouse(_MOUSE_MOVE | _MOUSE_ABSOLUTE,
-                 int(round(x * 65535 / max(1, width - 1))), int(round(y * 65535 / max(1, height - 1)))))
-    for _ in range(max(1, min(2, int(times or 1)))):
+    move_to(x, y, duration)
+    clicks = max(1, min(2, int(times or 1)))
+    if _IS_MAC:
+        macos_support.mouse_click(x, y, str(button or 'left'), clicks)
+        return
+    if not _IS_WINDOWS:
+        raise OSError('Desktop input is available on Windows and macOS only.')
+    for _ in range(clicks):
         _send(_mouse(press_flag), _mouse(release_flag))
         time.sleep(0.04)
+
+
+def drag(from_x, from_y, to_x, to_y, button='left', duration=0.4):
+    """Press, glide to another screen point, then release even if the move fails."""
+    from_x, from_y, to_x, to_y = int(from_x), int(from_y), int(to_x), int(to_y)
+    try:
+        press_flag, release_flag = _BUTTONS[str(button or 'left')]
+    except KeyError:
+        raise ValueError('I can drag with the left or right button only.')
+    bounds = screen_bounds()
+    for x, y in ((from_x, from_y), (to_x, to_y)):
+        if not _inside(bounds, x, y):
+            raise ValueError('That drag point is outside this screen. Nothing was dragged.')
+    _guard_point(from_x, from_y)
+    _guard_point(to_x, to_y)
+    move_to(from_x, from_y, 0.1)
+    duration = max(0.05, min(5.0, float(duration or 0.4)))
+    steps = max(6, min(120, int(duration / 0.012) or 6))
+    if _IS_MAC:
+        macos_support.mouse_button(str(button or 'left'), 'down', from_x, from_y)
+        current = (from_x, from_y)
+        try:
+            for index in range(1, steps + 1):
+                point = _lerp_point((from_x, from_y), (to_x, to_y), index / steps)
+                macos_support.mouse_button(str(button or 'left'), 'drag', point[0], point[1])
+                current = point
+                time.sleep(duration / steps)
+        except BaseException:
+            try:
+                macos_support.mouse_button(str(button or 'left'), 'up', current[0], current[1])
+            except OSError:
+                pass
+            raise
+        macos_support.mouse_button(str(button or 'left'), 'up', to_x, to_y)
+        return
+    if not _IS_WINDOWS:
+        raise OSError('Desktop input is available on Windows and macOS only.')
+    _send(_mouse(press_flag))
+    try:
+        for index in range(1, steps + 1):
+            point = _lerp_point((from_x, from_y), (to_x, to_y), index / steps)
+            _absolute_move(point[0], point[1], bounds)
+            time.sleep(duration / steps)
+    except BaseException:
+        try:
+            _send(_mouse(release_flag))
+        except OSError:
+            pass
+        raise
+    _send(_mouse(release_flag))
 
 
 def type_text(text):
@@ -292,6 +441,11 @@ def type_text(text):
     if any(ord(character) < 32 for character in text):
         raise ValueError('I can only type plain text, without newlines or control characters.')
     _ensure_target()
+    if _IS_MAC:
+        macos_support.type_text(text)
+        return
+    if not _IS_WINDOWS:
+        raise OSError('Desktop input is available on Windows and macOS only.')
     events = []
     data = text.encode('utf-16-le')
     for index in range(0, len(data), 2):
@@ -302,8 +456,14 @@ def type_text(text):
 
 
 def press(combo):
-    codes = _key_codes(combo)
+    names = _key_names(combo)
     _ensure_target()
+    if _IS_MAC:
+        macos_support.press_keys([part.lower() for part in names])
+        return
+    if not _IS_WINDOWS:
+        raise OSError('Desktop input is available on Windows and macOS only.')
+    codes = _key_codes(combo)
     events = [_key(code) for code in codes] + [_key(code, _KEY_UP) for code in reversed(codes)]
     _send(*events)
 
@@ -327,6 +487,11 @@ def scroll(direction, amount=3):
     if direction not in ('up', 'down'):
         raise ValueError('Scroll up or down.')
     amount = max(1, min(10, int(amount)))
+    if _IS_MAC:
+        macos_support.scroll(direction, amount)
+        return
+    if not _IS_WINDOWS:
+        raise OSError('Desktop input is available on Windows and macOS only.')
     # Windows sends the wheel to the window under the pointer, so the pointer is left
     # exactly where the user put it and only the wheel event is synthesised.
     _send(_mouse(_MOUSE_WHEEL, data=(_WHEEL_DELTA * amount) if direction == 'up' else -(_WHEEL_DELTA * amount)))
@@ -334,6 +499,8 @@ def scroll(direction, amount=3):
 
 def _ensure_target():
     """Approving in Sakura moves focus; return it to the window the request came from."""
+    if not _IS_WINDOWS:
+        return
     hwnd = _target.get('hwnd') or 0
     if not hwnd:
         return
@@ -353,8 +520,10 @@ def _ensure_target():
 
 
 def execute_action(action, arguments):
-    if not _IS_WINDOWS:
-        return {'ok': False, 'reply': 'Desktop input is available on Windows only.', 'data': {}}
+    if not available():
+        return {'ok': False,
+                'reply': 'Desktop input is available on Windows and macOS (with requirements-macos.txt) only.',
+                'data': {}}
     try:
         if action == 'desktop.click':
             x, y = int(arguments.get('x')), int(arguments.get('y'))
@@ -395,6 +564,9 @@ def _click_word(button, times):
 def _click_text(label, button='left', times=1):
     if not label:
         return {'ok': False, 'reply': 'Tell me which word or button to click.', 'data': {}}
+    if not _IS_WINDOWS:
+        return {'ok': False, 'reply': 'Finding text by name is available on Windows only. '
+                                      'Use computer.click with screen coordinates on macOS.', 'data': {}}
     import ocr
     if not ocr.engine_name():
         return {'ok': False, 'reply': 'Windows OCR is not available, so I cannot find that label on screen. '

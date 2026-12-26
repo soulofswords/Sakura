@@ -15,9 +15,16 @@ window.installAgentBrowserPanel=({api,perform,selectedRun,refresh,token})=>{
   $('status').textContent='Local app opened inside Sakura. If it refuses embedding, change that app’s frame policy; Sakura will not launch Chrome.';
   window.dispatchEvent(new Event('sakura-agent-browser-view'));
  }
- let signature='',objectURL='',ticket=0,currentID='';
+ let signature='',objectURL='',ticket=0,currentID='',localControlled=false;
+ const isLocal=()=>{try{return ['localhost','127.0.0.1','[::1]'].includes(new URL($('url').value).hostname);}catch{return false;}};
  const clip=document.createElement('button');clip.type='button';clip.textContent='Save page reference with context';clip.onclick=()=>{window.dispatchEvent(new CustomEvent('sakura-save-context',{detail:{id:'',type:'link',url_or_path:$('url').value,topic:'',goal:'',emotion:'',tag_origin:'pending'}}));};$('open').after(clip);
- const clear=()=>{ticket++;signature='';currentID='';localFrame.hidden=true;localFrame.removeAttribute('src');delete localFrame.dataset.step;if(objectURL)URL.revokeObjectURL(objectURL);objectURL='';$('image').hidden=true;$('image').removeAttribute('src');$('elements').replaceChildren();$('text').textContent='';};
+ const copyAddr=document.createElement('button');copyAddr.type='button';copyAddr.textContent='Copy address';
+ let copyTimer=0;
+ const copied=()=>{clearTimeout(copyTimer);copyAddr.textContent='Copied';copyTimer=setTimeout(()=>copyAddr.textContent='Copy address',1500);};
+ const legacyCopy=()=>{$('url').select();return document.execCommand('copy');};
+ copyAddr.onclick=async()=>{const value=$('url').value;if(!value)return;let ok=false;if(navigator.clipboard&&navigator.clipboard.writeText){try{await navigator.clipboard.writeText(value);ok=true;}catch{ok=false;}}if(!ok)ok=legacyCopy();if(ok)copied();};
+ clip.after(copyAddr);
+ const clear=()=>{ticket++;signature='';currentID='';localControlled=false;localFrame.hidden=true;localFrame.removeAttribute('src');delete localFrame.dataset.step;if(objectURL)URL.revokeObjectURL(objectURL);objectURL='';$('image').hidden=true;$('image').removeAttribute('src');$('elements').replaceChildren();$('text').textContent='';};
  async function propose(tool,args){
   const run=selectedRun();if(!run?.id)throw Error('Create or select a task first. Browser actions belong to that task.');
   await api('tasks/'+encodeURIComponent(run.id)+'/propose',{tool,arguments:args,reason:'Requested in the Sakura browser panel.'});
@@ -27,7 +34,7 @@ window.installAgentBrowserPanel=({api,perform,selectedRun,refresh,token})=>{
   const id=selectedRun()?.id;if(!id)return;
   const turn=++ticket;
   try{
-   const response=await fetch('/api/agent/browser/'+encodeURIComponent(id)+'/preview',{headers:{'X-Sakura-Agent':token},cache:'no-store'});
+   const response=await fetch('/api/agent/'+(localControlled?'local-browser/':'browser/')+encodeURIComponent(id)+'/preview',{headers:{'X-Sakura-Agent':token},cache:'no-store'});
    if(!response.ok)throw Error('No active browser page. Open a website and approve the action first.');
    const blob=await response.blob();if(turn!==ticket||id!==selectedRun()?.id)return;
    if(objectURL)URL.revokeObjectURL(objectURL);objectURL=URL.createObjectURL(blob);$('image').src=objectURL;$('image').hidden=false;
@@ -35,18 +42,19 @@ window.installAgentBrowserPanel=({api,perform,selectedRun,refresh,token})=>{
   }catch(error){if(turn===ticket){$('image').hidden=true;$('status').textContent=error.message;}}
  }
  $('open').onclick=()=>perform(async()=>{const url=new URL($('url').value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Use an HTTP(S) website address without credentials.');if(['localhost','127.0.0.1','[::1]'].includes(url.hostname)){openLocal(url.href);return;}await propose('browser.open',{url:url.href});});
- $('read').onclick=()=>localFrame.hidden?perform(()=>propose('browser.read',{})):$('status').textContent='Interact with the local app directly below. Read page applies to isolated public websites.';
- $('close').onclick=()=>localFrame.hidden?perform(()=>propose('browser.close',{})):(localFrame.hidden=true,localFrame.removeAttribute('src'),$('status').textContent='Local app view closed. Its server continues running.');$('refresh').onclick=()=>localFrame.hidden?preview():localFrame.src=localFrame.src;
+ $('read').onclick=()=>perform(()=>propose(isLocal()?'local_app.inspect':'browser.read',{}));
+ $('close').onclick=()=>localFrame.hidden?perform(()=>propose(localControlled?'local_app.close':'browser.close',{})):(localFrame.hidden=true,localFrame.removeAttribute('src'),$('status').textContent='Local app view closed. Its server continues running.');$('refresh').onclick=()=>localFrame.hidden?preview():localFrame.src=localFrame.src;
  function render(run){
   if(currentID!==run?.id){clear();currentID=run?.id||'';}
   const local=(run?.steps||[]).findLast(s=>s.tool==='local_app.open'&&s.status==='completed'&&s.result?.ok&&s.result?.presentation==='sakura-browser');
   if(local&&localFrame.dataset.step!==local.id){localFrame.dataset.step=local.id;openLocal(local.result.url);}
-  const step=(run?.steps||[]).findLast(s=>s.status==='completed'&&s.tool?.startsWith('browser.'));
+  const step=(run?.steps||[]).findLast(s=>s.status==='completed'&&(s.tool?.startsWith('browser.')||(s.tool?.startsWith('local_app.')&&s.tool!=='local_app.open')));
   if(local&&!localFrame.hidden&&(!step||run.steps.indexOf(local)>run.steps.indexOf(step)))return;
   if(!step){$('status').textContent='Select a task, enter a website and approve Open page.';return;}
   if(signature===step.id)return;signature=step.id;
+  localControlled=step.tool.startsWith('local_app.');
   if(step.result?.url)fetch('/api/features/revisit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:step.result.url})}).then(r=>r.ok?r.json():{}).then(value=>{if(value.match)$('status').textContent=value.match.message;}).catch(()=>{});
-  if(step.tool==='browser.close'){clear();$('status').textContent='Browser closed; its session cookies were discarded.';return;}
+  if(step.tool==='browser.close'||step.tool==='local_app.close'){clear();$('status').textContent='Browser closed; its session cookies were discarded.';return;}
   const result=step.result;if(!result?.snapshot)return;
   localFrame.hidden=true;localFrame.removeAttribute('src');
   $('url').value=result.url||'';$('text').textContent=result.text||'';$('elements').replaceChildren();
@@ -54,8 +62,8 @@ window.installAgentBrowserPanel=({api,perform,selectedRun,refresh,token})=>{
    const row=document.createElement('div');row.className='row';const b=document.createElement('button');b.type='button';
    b.textContent=item.element+' · '+String(item.label||item.text||item.name||item.tag).slice(0,110);
    const secret=['password','file','hidden'].includes(String(item.type).toLowerCase());b.disabled=secret;
-   b.onclick=()=>perform(()=>propose('browser.click',{snapshot:result.snapshot,element:item.element}));row.append(b);
-   if(['INPUT','TEXTAREA'].includes(item.tag)&&!secret){const input=document.createElement('input');input.maxLength=4000;input.autocomplete='off';input.setAttribute('aria-label','Text for element '+item.element);const fill=document.createElement('button');fill.type='button';fill.textContent='Fill';fill.onclick=()=>perform(()=>propose('browser.fill',{snapshot:result.snapshot,element:item.element,text:input.value}));row.append(input,fill);}
+   b.onclick=()=>perform(()=>propose(localControlled?'local_app.click':'browser.click',{snapshot:result.snapshot,element:item.element}));row.append(b);
+   if(['INPUT','TEXTAREA'].includes(item.tag)&&!secret){const input=document.createElement('input');input.maxLength=4000;input.autocomplete='off';input.setAttribute('aria-label','Text for element '+item.element);const fill=document.createElement('button');fill.type='button';fill.textContent='Fill';fill.onclick=()=>perform(()=>propose(localControlled?'local_app.fill':'browser.fill',{snapshot:result.snapshot,element:item.element,text:input.value}));row.append(input,fill);}
    $('elements').append(row);
   }
   void preview();

@@ -33,6 +33,32 @@ export default class EyeTracking {
         }
     }
 
+    _target(point) {
+        const win = globalThis.window;
+        if (!win || !(win.innerWidth > 0 && win.innerHeight > 0)) return point;
+        const rect = this.viewer?.renderer?.domElement?.getBoundingClientRect();
+        let centerX = rect ? rect.left + rect.width / 2 : win.innerWidth / 2;
+        let centerY = rect ? rect.top + rect.height / 2 : win.innerHeight / 2;
+        const head = this.viewer?.animationBones?.head?.bone;
+        if (head && this.viewer.camera && rect) {
+            const projected = head.getWorldPosition(head.position.clone()).project(this.viewer.camera);
+            if (Number.isFinite(projected.x) && Number.isFinite(projected.y) && Math.abs(projected.z) <= 1) {
+                centerX = rect.left + (projected.x + 1) * rect.width / 2;
+                centerY = rect.top + (1 - projected.y) * rect.height / 2;
+            }
+        }
+        const scale = win.devicePixelRatio || 1;
+        const screenX = Number.isFinite(point.screen_x) ? point.screen_x / scale : point.screenX;
+        const screenY = Number.isFinite(point.screen_y) ? point.screen_y / scale : point.screenY;
+        if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) return point;
+        const border = Math.max(0, ((win.outerWidth || win.innerWidth) - win.innerWidth) / 2);
+        const top = Math.max(0, (win.outerHeight || win.innerHeight) - win.innerHeight - border);
+        const width = point.desktop_width / scale || win.screen?.width || win.innerWidth;
+        const height = point.desktop_height / scale || win.screen?.height || win.innerHeight;
+        return {x: Math.max(-1, Math.min(1, (screenX - win.screenX - border - centerX) * 2 / width)),
+                y: Math.max(-1, Math.min(1, (screenY - win.screenY - top - centerY) * 2 / height))};
+    }
+
     start() {
         if (this.enabled) return;
         this.enabled = true;
@@ -55,8 +81,9 @@ export default class EyeTracking {
             if (!this.enabled || screen?.isExtended || !(screen?.width > 0 && screen?.height > 0) ||
                 !Number.isFinite(event.screenX) || !Number.isFinite(event.screenY) || event.pointerType === 'touch') return;
             this.lastPointerAt = Date.now();
-            this.viewer?.setEyeTrackingTarget(event.screenX / screen.width * 2 - 1,
-                event.screenY / screen.height * 2 - 1);
+            const point = this._target({screenX:event.screenX,screenY:event.screenY,
+                x:event.screenX / screen.width * 2 - 1,y:event.screenY / screen.height * 2 - 1});
+            this.viewer?.setEyeTrackingTarget(point.x, point.y);
         };
         this.leaveListener = event => { if (event.type === 'blur' || !event.relatedTarget) this.lastPointerAt = 0; };
         window.addEventListener('pointermove', this.pointerListener, {passive:true});
@@ -78,7 +105,8 @@ export default class EyeTracking {
                     this.lastStreamAt = Date.now();
                     this.failures = 0;
                     if (this.lastPointerAt && Date.now() - this.lastPointerAt < 25) return;
-                    this.viewer?.setEyeTrackingTarget(point.x, point.y);
+                    const target = this._target(point);
+                    this.viewer?.setEyeTrackingTarget(target.x, target.y);
                 } catch (_) { /* Ignore malformed samples; polling remains available. */ }
             };
             socket.onerror = () => socket.close();
@@ -106,7 +134,8 @@ export default class EyeTracking {
                     if (this.lastStreamAt >= sampledAt || this.lastPointerAt >= sampledAt) return;
                     if (point) {
                         this.failures = 0;
-                        this.viewer?.setEyeTrackingTarget(point.x, point.y);
+                        const target = this._target(point);
+                        this.viewer?.setEyeTrackingTarget(target.x, target.y);
                     } else if (++this.failures > 10) {
                         this.viewer?.clearEyeTracking();
                     }

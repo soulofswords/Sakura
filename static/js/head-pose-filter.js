@@ -18,9 +18,12 @@ export default class HeadPoseFilter {
         if(spike&&(!this.pending||this.pending.angleTo(target)>.12)){this.pending=target.clone();return {...face,matrix:this.matrix(matrix)};}
         this.pending=null;
         const distant=!!distanceAssist?.faceZoomed;
-        const alpha=1-Math.exp(-dt/(distant ? .11 : .055));
+        // Retain stronger filtering around rest, then shorten the response as
+        // the real pose moves away. Small deliberate motions stay continuous.
+        const response=Math.max(.012,(distant ? .11 : .055)/(1+Math.max(0,jump-.008)*60));
+        const alpha=1-Math.exp(-dt/response);
         const limited=Math.min(alpha,jump>1e-6?dt*4/jump:1);
-        if(jump>(distant ? .008 : .003))this.rotation.slerp(target,limited).normalize();
+        this.rotation.slerp(target,limited).normalize();
         return {...face,matrix:this.matrix(matrix)};
     }
     matrix(original){

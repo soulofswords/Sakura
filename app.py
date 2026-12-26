@@ -405,7 +405,19 @@ async def lifespan(_app: FastAPI):
     _app.state.game_cloud_fallback_active=False
     _app.state.startup_game={}
     async def configure_startup_local():
-        await prepare_game_local(cfg)
+        # Probe the private runtime concurrently with game detection. This starts
+        # the server only. Model loading still waits for the renderer and VRAM gate.
+        folder = cfg.get('ollama_models_folder')
+        if folder and os.environ.get('SAKURA_DESKTOP') == '1' and not cfg.get('ollama_model','').startswith('sakura-native:'):
+            from ollama_runtime import server_for_folder
+            async def start_private():
+                try:
+                    await asyncio.to_thread(server_for_folder, folder)
+                except (OSError, RuntimeError, ValueError):
+                    pass  # configure_local owns retries and the user-facing error.
+            await asyncio.gather(start_private(), prepare_game_local(cfg))
+        else:
+            await prepare_game_local(cfg)
     if not _app.state.tracking_only and cfg['llm_provider'] == 'ollama':
         if os.environ.get('SAKURA_DESKTOP') == '1':
             _app.state.local_setup = asyncio.create_task(configure_startup_local())
@@ -427,6 +439,35 @@ async def lifespan(_app: FastAPI):
         await run_in_threadpool(llm.configure_personas)
         # Same for the task archive: reading it is harmless, and it is created by Agent mode, not here.
         await run_in_threadpool(llm.configure_task_history)
+    if os.environ.get('SAKURA_DESKTOP') == '1' and not _app.state.tracking_only and llm and llm.provider == 'ollama':
+        # Load ordinary chat parsers while the local model starts. No commands,
+        # API calls or chat turns are executed by the warmup.
+        def prepare_chat_parsers():
+            import importlib
+            for name in ('native_chat_prompt', 'response_evidence', 'avatar_selection',
+                         'dance_commands', 'assistant_commands', 'current_information',
+                         'factual_grounding', 'learned_answers', 'search_confirmation',
+                         'companion_dialogue', 'companion_emotions', 'spoken_text',
+                         'conversation_modes', 'api_key_chat', 'avatar_room', 'avatar_gestures',
+                         'teacher_agent_chat', 'hardware_details', 'command_approval',
+                         'chat_attachments', 'agent_handoff', 'token_budget_check',
+                         'persona_grounding', 'local_clock', 'user_address', 'model_identity',
+                         'model_selection', 'avatar_expression_command', 'desktop_control',
+                         'spoken_voice', 'steam_commands', 'drive_chat', 'assistant_reminders',
+                         'calendar_chat', 'broadcast_effects', 'assistant_tools', 'singing',
+                         'comfy_tools', 'speaker_profiles'):
+                try:
+                    importlib.import_module(name)
+                except ImportError:
+                    continue
+            # Compile the speech classifier's regexes without executing a command,
+            # storing a conversation turn or creating an approval.
+            try:
+                from command_approval import _needs_review
+                _needs_review('Hello')
+            except (ImportError, ValueError):
+                pass
+        _app.state.chat_parsers = asyncio.create_task(asyncio.to_thread(prepare_chat_parsers))
     _app.state.renderer_ready=False
     # Desktop GPU uploads must finish before local inference reserves VRAM.
     _app.state.llm_warmup = None if _app.state.tracking_only or os.environ.get('SAKURA_DESKTOP')=='1' else asyncio.create_task(warmup_game_local())
@@ -467,17 +508,17 @@ async def lifespan(_app: FastAPI):
             print(f'  RVC startup: {exc}', flush=True)
 
     # STT is optional for GUI (browser can record → send audio)
-    def load_stt():
+    def load_stt(cached_only=False):
         global stt
         try:
             from stt import SpeechToText
-            stt = SpeechToText()
+            stt = SpeechToText(cached_only=cached_only, accelerate=cached_only)
         except Exception as exc:
             print(f"  ⚠️  STT unavailable (voice input disabled): {exc}")
             stt = None
     stt_loader = load_stt
     # Avoid initializing native Whisper libraries during Qt window startup.
-    # In desktop mode, load them only when microphone audio is submitted.
+    # The SSD profile can prepare cached speech after renderer readiness.
     stt_task = None if os.environ.get('SAKURA_DESKTOP') == '1' or _app.state.tracking_only else asyncio.create_task(asyncio.to_thread(load_stt))
 
     async def resume_interrupted_agent_tasks():
@@ -1728,6 +1769,7 @@ async def screen_cursor_position():
 
 @app.post('/api/renderer/ready')
 async def renderer_ready():
+    global stt_task
     if getattr(app.state,'renderer_ready',False):return {'ok':True}
     app.state.renderer_ready=True
     if getattr(app.state,'rvc_startup_pending',False):
@@ -1737,11 +1779,21 @@ async def renderer_ready():
             except RuntimeError as error:print(f'  RVC startup: {error}',flush=True)
         app.state.rvc_startup=asyncio.create_task(start_saved_voice())
     if llm and not getattr(app.state,'tracking_only',False) and getattr(llm,'provider',None)=='ollama':
-        async def settled_warmup():
-            await asyncio.sleep(1)
-            await warmup_game_local(reuse_startup_setup=True)
+        # The player signals readiness after avatar uploads. Reuse the in-flight
+        # game/VRAM check and start immediately, even if chat is still opening.
         if getattr(app.state,'llm_warmup',None) is None:
-            app.state.llm_warmup=asyncio.create_task(settled_warmup())
+            app.state.llm_warmup=asyncio.create_task(warmup_game_local(reuse_startup_setup=True))
+        if (stt is None and stt_task is None and stt_loader and EDITION != 'vtuber'
+                and (BASE_DIR/'use-ssd-cache.flag').is_file()):
+            async def prepare_cached_mic():
+                setup = getattr(app.state, 'local_setup', None)
+                if setup is not None:
+                    await asyncio.shield(setup)
+                if (getattr(app.state, 'tracking_only', False) or getattr(app.state, 'game_model_active', False)
+                        or not llm or llm.provider != 'ollama' or getattr(llm, 'game_resource_hold', '')):
+                    return
+                await asyncio.to_thread(stt_loader, True)
+            stt_task = asyncio.create_task(prepare_cached_mic())
     return {'ok':True}
 
 
@@ -2343,7 +2395,13 @@ async def update_app_settings(request: Request, payload: dict):
             incoming = bool(cloud_key and cloud_key.strip()) and provider in PROVIDERS and not payload.get('clear_cloud_key')
             if not saved and not incoming:
                 return JSONResponse({'error': 'Save an API key for any cloud provider to enable automatic fallback.'}, 400)
-        if llm and provider=='ollama' and any(field in payload for field in ('llm_provider', 'ollama_model', 'ollama_models_folder', 'ollama_context', 'gemini_fallback_enabled', 'local_timeout')):
+        # The Companion chooser saves settings before Unity sends its mode
+        # change. set_tracking_mode(False) configures the saved model once the
+        # tracking-only guard has been released. Never lift that guard here.
+        resume_local = (EDITION != 'vtuber' and getattr(app.state, 'tracking_only', False)
+                        and payload.get('vtuber_tracking_only') is False
+                        and payload.get('llm_provider') == 'ollama')
+        if llm and provider=='ollama' and not resume_local and any(field in payload for field in ('llm_provider', 'ollama_model', 'ollama_models_folder', 'ollama_context', 'gemini_fallback_enabled', 'local_timeout')):
             if combined['ollama_model'] != getattr(llm, 'model', ''):
                 # Naming it first is the point: this call can block while Ollama starts and the
                 # previous model releases the card, so the user would otherwise just see a freeze.
@@ -3645,9 +3703,17 @@ async def generate_reply_speech(payload: dict):
         options = {'emotion': performance['key']} if performance else {}
         if avatar_gender:
             options['avatar_gender'] = avatar_gender
+        continuation = None
+        if (payload.get('first_sentence') is True and voice.backend == 'kokoro'
+                and not voice.rvc_model and EDITION != 'vtuber'):
+            from companion_performance import split_first_sentence
+            text, continuation = split_first_sentence(text)
         path = await voice.speak_to_file_async(text, **options)
-        return {'audio': f'/audio/{os.path.basename(path)}' if path else None,
-                'voice_notice': speech_notice(path), 'performance': performance}
+        result = {'audio': f'/audio/{os.path.basename(path)}' if path else None,
+                  'voice_notice': speech_notice(path), 'performance': performance}
+        if path and continuation:
+            result.update(first_text=text, continuation=continuation)
+        return result
     except ValueError as exc:
         return JSONResponse({'error': str(exc)}, 400)
     except Exception as exc:
@@ -3810,6 +3876,7 @@ async def stop_vtuber_voice_changer():
 async def speech_to_text(audio: UploadFile = File(...)):
     """Receive audio blob from browser mic, transcribe with Whisper."""
     global stt_task
+    preparing = stt_task is not None and not stt_task.done()
     if stt is None and stt_task is not None and stt_task.done():
         # A load that failed once (a network blip, a busy disk) must not leave the microphone
         # dead for the rest of the session; the next recording gets a fresh attempt.
@@ -3818,6 +3885,10 @@ async def speech_to_text(audio: UploadFile = File(...)):
         stt_task = asyncio.create_task(asyncio.to_thread(stt_loader))
     if stt is None and stt_task is not None and not stt_task.done():
         await asyncio.shield(stt_task)
+        if preparing and stt is None and stt_loader and not getattr(app.state, 'tracking_only', False):
+            if stt_task is None or stt_task.done():
+                stt_task = asyncio.create_task(asyncio.to_thread(stt_loader))
+            await asyncio.shield(stt_task)
     if stt is None:
         return JSONResponse({"error": "STT not available"}, 503)
 
@@ -3826,7 +3897,8 @@ async def speech_to_text(audio: UploadFile = File(...)):
     tmp = AUDIO_DIR / f"stt_input_{uuid.uuid4().hex}{suffix}"
     content = await audio.read(20*1024*1024+1)
     if len(content)>20*1024*1024:return JSONResponse({'error':'Audio upload must be under 20 MB.'},413)
-    tmp.write_bytes(content)
+    if suffix == ".webm":
+        tmp.write_bytes(content)
 
     # Convert webm → wav if needed (using ffmpeg or soundfile)
     wav_path = tmp.with_suffix(".wav")
@@ -3856,7 +3928,9 @@ async def speech_to_text(audio: UploadFile = File(...)):
         wav_path = tmp
 
     from speaker_profiles import accepts_microphone
-    if not await run_in_threadpool(accepts_microphone,wav_path.read_bytes()):
+    import io
+    wav_bytes = content if suffix == ".wav" else wav_path.read_bytes()
+    if not await run_in_threadpool(accepts_microphone,wav_bytes):
         tmp.unlink(missing_ok=True)
         wav_path.unlink(missing_ok=True)
         return {"text":"","speaker_rejected":True,'speaker_message':'Speech was captured, but your voice profile did not match or the recogniser is unavailable. Open Voice & speech → Recognised voices and re-record a clear sentence using this microphone.'}
@@ -3865,7 +3939,7 @@ async def speech_to_text(audio: UploadFile = File(...)):
     import numpy as np
     import soundfile as sf
     try:
-        audio_data, sr = sf.read(str(wav_path), dtype="float32")
+        audio_data, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32")
         if not len(audio_data):
             return {"text": ""}
         if len(audio_data.shape) > 1:
@@ -4270,5 +4344,3 @@ if __name__ == "__main__":
     print("  ──────────────────────────────────────────")
     print()
     gui_server.launch()
-
-

@@ -12,6 +12,9 @@ def confirm(title,details):
     import ctypes
     from ctypes import wintypes
     text=json.dumps(details,ensure_ascii=False,indent=2,default=str)
+    # Keep Yes and No visible on small displays without omitting any fields.
+    if text.count("\n") > 24:
+        text=json.dumps(details,ensure_ascii=False,default=str)
     if len(text)>18000:
         raise ValueError('The approval preview is too large for the native review window. Split this action into smaller steps.')
     with _prompt_lock:

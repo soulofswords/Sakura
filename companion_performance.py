@@ -21,6 +21,19 @@ SENTENCE_BREAK = re.compile(
 )
 
 
+def split_first_sentence(text):
+    """Start at a sentence or a natural clause break. Never split arbitrary words."""
+    parts = SENTENCE_BREAK.split(text.strip(), maxsplit=1)
+    if len(parts[0]) > 36:
+        # Favor a normal breath after a complete phrase, including greetings.
+        for pause in re.finditer(r"(?<=[,;:])\s+(?!(?:Sir|Ma'am|Madam)\b)|\s+(?=[—–])|(?<=\w)(?=—\w)|(?<=[、，；])", parts[0], re.I):
+            if 12 <= pause.start() <= 45:
+                return text.strip()[:pause.start()], text.strip()[pause.end():]
+    if len(parts) == 2 and len(parts[0]) >= 4 and parts[1].strip():
+        return parts[0], parts[1]
+    return text, None
+
+
 def speech_phrases(text, rate, pause):
     phrases = SENTENCE_BREAK.split(text.strip(), maxsplit=7)
     delivery = []

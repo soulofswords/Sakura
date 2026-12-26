@@ -1,4 +1,4 @@
-import HeadPoseFilter from './head-pose-filter.js?v=1';
+import HeadPoseFilter from './head-pose-filter.js?v=adaptive1112';
 export default class AvatarTracking {
     constructor(viewer, status) {
         this.viewer = viewer;
@@ -144,11 +144,11 @@ export default class AvatarTracking {
                     this.captureCanvas.getContext('2d',{alpha:false}).drawImage(this.video,0,0,width,height);
                     const image = await createImageBitmap(this.captureCanvas);
                     if (session !== this.session) { image.close(); return; }
-                    // Live2D currently consumes face signals only. Keep the
-                    // user's hand preference for the next 3D model, while
-                    // avoiding body inference that cannot move this avatar.
+                    // Live2D also consumes pose now (torso lean through the shared torsoLean
+                    // kernel), so body inference runs for every avatar type. Hands stay a
+                    // 3D-only preference.
                     this.worker.postMessage({type: 'frame', image, timestamp: performance.now(),
-                        bodyTracking: !this.viewer.live2d && this.poseTrackingEnabled,
+                        bodyTracking: this.poseTrackingEnabled,
                         inferenceWidth:this.inferenceWidth||640,poseStride:this.poseStride||2,handStride:this.handStride||1,lowLatency:this.lowLatency===true}, [image]);
                 } catch (error) { this.busy = false; this.status(error.message); }
             }, this.lowLatency?4:Math.max(4, Math.floor(1000 / this.frameRate)));

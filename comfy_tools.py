@@ -116,7 +116,9 @@ def busy(value=''):
     """
     try:
         url = base_url(value)
-        queued = _get(url, '/queue', timeout=(2, 4)).json()
+        # A refused localhost connection can take seconds on Windows.
+        # Keep the full read budget once a local renderer answers.
+        queued = _get(url, '/queue', timeout=(0.08, 4)).json()
     except (ComfyError, requests.RequestException, ValueError, TypeError, AttributeError):
         return False
     if not isinstance(queued, dict):

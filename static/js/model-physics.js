@@ -32,6 +32,9 @@ const BASE_PARAMS = {
     skirt: { stiffness: 0.32, gravity: 34, drag: 0.25, maxAngle: 38 },
     cloth: { stiffness: 0.60, gravity: 12, drag: 0.50, maxAngle: 18 },
     other: { stiffness: 0.25, gravity: 26, drag: 0.20, maxAngle: 48 },
+    tail: { stiffness: 0.18, gravity: 10, drag: 0.30, maxAngle: 35 },
+    tie: { stiffness: 0.35, gravity: 18, drag: 0.40, maxAngle: 22 },
+    accessory: { stiffness: 0.30, gravity: 16, drag: 0.35, maxAngle: 28 },
 };
 
 // Fallback detection for models whose rigid bodies are missing or all
@@ -46,6 +49,9 @@ const FALLBACK_PATTERNS = [
     ['hair', /髪|发|髮|辫|辮|ツインテール|ツインテ|おさげ|ポニーテール|アホ毛|三つ編み|hair|ponytail|twintail|pigtails|ahoge|braid/i],
     ['skirt', /スカート|裾|下摆|下擺|フリル|マフラー|裙|skirt|frill|muffler|scarf/i],
     ['cloth', /cloth|shirt|jacket|bodice|blouse|衣服|上衣|衣摆|衣擺|襟|服裾/i],
+    ['tail', /尻尾|しっぽ|尾巴|(?:^|[_ .:-])tail(?:$|[_ .:\d-])|foxtail/i],
+    ['tie', /ネクタイ|领带|領帶|necktie|neck_tie|(?:^|[_ .:-])tie(?:$|[_ .:\d-])/i],
+    ['accessory', /リボン|丝带|絲帶|飘带|飄帶|ribbon|earring|pendant|(?:^|[_ .:-])bow(?:$|[_ .:\d-])/i],
     ['other', /リボン|尻尾|しっぽ|羽|袖|ネクタイ|ベルト|ポンポン|飘带|飄帶|丝带|絲帶|缎带|緞帶|尾|披风|披風|配饰|配飾|饰品|飾品|挂件|掛件|ribbon|tail|wing|sleeve|tie|belt|pompom|accessory|cape|coat/i],
 ];
 
@@ -79,7 +85,7 @@ function classifyBone(name) {
 }
 
 function classifyRigBone(bone, name) {
-    const category = classifyBone(name) || 'other';
+    const category = accessoryCategory(bone) || classifyBone(name) || 'other';
     // Some ports reuse skirt-chain names for hair. The actual attachment
     // hierarchy identifies these without rewriting the model's bones/rig.
     if (category === 'skirt' || category === 'other') {
@@ -88,6 +94,19 @@ function classifyRigBone(bone, name) {
         }
     }
     return category;
+}
+
+// Unnamed helper links may continue an accessory chain. Never infer a body,
+// hair or garment bone from a distant ancestor, or animate humanoid joints.
+function accessoryCategory(bone) {
+    for(let b=bone,depth=0;b?.isBone&&depth<24;b=b.parent,depth++){
+        const category=classifyBone(b.name);
+        if(category){
+            if(depth&&!bone.children.some(child=>child.isBone&&child.position.lengthSq()>1e-8))return null;
+            return ['tail','tie','accessory'].includes(category)?category:null;
+        }
+    }
+    return null;
 }
 
 function usableBone(bone) {
@@ -342,7 +361,7 @@ export default class ModelPhysics {
             const allBones = [];
             model.traverse(child => { if (child.isBone) { boneIndex.set(child, allBones.length); allBones.push(child); } });
             for (const bone of allBones) {
-                if (usableBone(bone) && classifyBone(bone.name) && !reserved.has(bone.name) && !excludedBones.has(bone)) indices.add(boneIndex.get(bone));
+                if (usableBone(bone) && (classifyBone(bone.name)||accessoryCategory(bone)) && !reserved.has(bone.name) && !excludedBones.has(bone)) indices.add(boneIndex.get(bone));
             }
             if (!indices.size) {
                 this.source = 'none';
@@ -356,13 +375,20 @@ export default class ModelPhysics {
                 parent: bone.parent?.isBone ? boneIndex.get(bone.parent) : -1,
                 name: bone.name,
             }));
-            categoryOf = index => classifyBone(allBones[index].name) || 'other';
+            categoryOf = index => accessoryCategory(allBones[index]) || classifyBone(allBones[index].name) || 'other';
             depthOf = ModelPhysics._buildDepthTable(table);
             parentOf = index => table[index].parent;
             this.source = 'name match';
         }
 
         const bones = skeletonBones;
+        // A PMX may have hair physics but omit its tie/tail. Add only accessory
+        // chains to the safe solver; explicit static colliders stay anchors.
+        if(this.forceSpring || !this.bulletReady){
+            const staticBones=new Set((mesh?.geometry?.userData?.MMD?.rigidBodies||[]).filter(body=>body.type===0).map(body=>body.boneIndex));
+            for(let i=0;i<bones.length;i++)if(accessoryCategory(bones[i])&&usableBone(bones[i])
+                && !reservedNames?.has(bones[i].name)&&!excludedBones.has(bones[i])&&!staticBones.has(i))indices.add(i);
+        }
         // An authored dynamic rig is authoritative. Shape/adjustment bones
         // often share chest names but must not become independent springs:
         // that deforms fitted clothing and compounds motion down helper chains.
@@ -488,9 +514,10 @@ export default class ModelPhysics {
     }
 
     /** Attach a VRM avatar; three-vrm drives its spring bones in vrm.update(). */
-    attachVrm(vrm) {
+    attachVrm(vrm, springTypes = null) {
         this.detach();
         this.model = vrm.scene;
+        if(springTypes)this._addVrmAccessories(vrm,springTypes);
         // The manager exposes joints as a Set (size), older builds as an array.
         const jointList = vrm.springBoneManager?.joints;
         const joints = jointList ? (jointList.size ?? jointList.length ?? 0) : 0;
@@ -498,9 +525,30 @@ export default class ModelPhysics {
         this.vrmHairJoints = jointList ? [...jointList].filter(joint =>
             joint.bone && classifyBone(joint.bone.name) === 'hair') : [];
         this.source = joints ? 'vrm springbone' : 'none';
-        this.info = { source: this.source, chains: 0, bones: joints,
-            categories: {hair: this.vrmHairJoints.length} };
+        const categories={};
+        for(const joint of this.vrmPhysicsJoints){const category=accessoryCategory(joint.bone)||classifyBone(joint.bone?.name)||'other';categories[category]=(categories[category]||0)+1;}
+        this.info = { source: this.source, chains: 0, bones: joints, categories };
         return this.info;
+    }
+
+    _addVrmAccessories(vrm,{Joint,Manager}) {
+        if(!Joint||!Manager)return;
+        const existing=new Set([...(vrm.springBoneManager?.joints||[])].map(joint=>joint.bone));
+        const reserved=new Set();
+        for(const map of [vrm.humanoid?.rawHumanBones,vrm.humanoid?.normalizedHumanBones,vrm.humanoid?.humanBones])
+            for(const entry of Object.values(map||{}))if(entry?.node)reserved.add(entry.node);
+        const candidates=[];
+        vrm.scene.traverse(bone=>{if(usableBone(bone)&&accessoryCategory(bone)&&!reserved.has(bone)&&!existing.has(bone))candidates.push(bone);});
+        if(!candidates.length)return;
+        const manager=vrm.springBoneManager ||= new Manager();
+        for(const bone of candidates){
+            const category=accessoryCategory(bone),child=bone.children.find(child=>usableBone(child)&&!reserved.has(child)&&child.position.lengthSq()>1e-8);
+            // A terminal marker has no visible segment to solve. Its parent
+            // still moves it; don't invent a long lever at a joint's origin.
+            if(!child)continue;
+            const joint=new Joint(bone,child,{stiffness:category==='tail'?1.2:2.2,gravityPower:.08,gravityDir:new THREE.Vector3(0,-1,0),dragForce:.5,hitRadius:.01},manager.colliderGroups||[]);
+            manager.addJoint(joint);vrm.scene.updateMatrixWorld(true);joint.setInitState();
+        }
     }
 
     detach() {
@@ -737,12 +785,12 @@ export default class ModelPhysics {
                 _restMatrix.compose(restLocal,node.restQuat,node.bone.scale).premultiply(parentWorld);
                 _p.copy(restLocal).applyMatrix4(parentWorld);
                 _target.copy(node.tailLocal).applyMatrix4(_restMatrix);
-                const authoredDirection=_target.clone().sub(_p).normalize();
-                const hangingDirection=new THREE.Vector3(0,-1,0);
-                const align=new THREE.Quaternion().setFromUnitVectors(authoredDirection,hangingDirection);
-                const parentRotation=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(parentWorld));
+                _restDir.subVectors(_target,_p).normalize();
+                _dir.set(0,-1,0);
+                _qFix.setFromUnitVectors(_restDir,_dir);
+                _qParent.setFromRotationMatrix(_rotationMatrix.extractRotation(parentWorld));
                 node.hangingQuat ||= new THREE.Quaternion();
-                node.hangingQuat.copy(parentRotation).invert().multiply(align).multiply(parentRotation).multiply(node.restQuat);
+                node.hangingQuat.copy(_qParent).invert().multiply(_qFix).multiply(_qParent).multiply(node.restQuat);
                 restQuat=node.hangingQuat;
             }
             if(node.diagnosticStatic || this.disabledBones?.has(node.bone)){
@@ -796,7 +844,7 @@ export default class ModelPhysics {
                 }
             }
 
-            if (node.category === 'hair') {
+            if (['hair','tail','tie','accessory'].includes(node.category)) {
                 this._collideHair(node, _p, _target, worldLength);
             }
             // Collision projection happens after the first cone constraint.

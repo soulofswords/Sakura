@@ -2,33 +2,36 @@ import {applyPmxAppearance,readPmxAppearance} from './pmx-render-controls.js?v=3
 import {bindSparseMorphs} from './pmx-sparse-morphs.js?v=material-controls114';
 import {collectMaterialControls,withoutMaterialTargets,bindMaterialControls} from './pmx-material-controls.js?v=material-controls114';
 import {waitForModelGpu} from './model-presentation.js?v=switch85';
-import Live2DViewer from './live2d-viewer.js?v=stage-items151';
+import Live2DViewer from './live2d-viewer.js?v=pick1112';
 import ModelBlockTransition from './model-block-transition.js?v=switch85';
 import {applyChatReaderLean} from './chat-reader-motion.js?v=1';
-import {restoreIdleBreathing,applyIdleBreathing} from './idle-breathing.js?v=sleep-cycle4';
+import {restoreIdleBreathing,applyIdleBreathing} from './idle-breathing.js?v=listening1106';
+import {loadEffectsSettings} from './effects-settings.js?v=smooth1112';
 import * as THREE from 'three';
 import { MMDLoader } from 'three/addons/loaders/MMDLoader.js?v=cutout-uniform3';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import { DDSLoader } from 'three/addons/loaders/DDSLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils } from '/static/vendor/vrm/three-vrm.module.min.js';
+import { VRMLoaderPlugin, VRMUtils, VRMSpringBoneJoint, VRMSpringBoneManager } from '/static/vendor/vrm/three-vrm.module.min.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import AvatarRetarget from './avatar-retarget.js?v=virtu-hands1';
+import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
+import AvatarRetarget from './avatar-retarget.js?v=livetorso1';
 import ArmClearance from './arm-clearance.js?v=clearance1';
-import ModelPhysics from './model-physics.js?v=irina-drape112';
-import ModelRigMonitor from './model-rig-monitor.js?v=irina-greeting113';
+import ModelPhysics from './model-physics.js?v=accessories1104';
+import ModelRigMonitor from './model-rig-monitor.js?v=repair-store-only';
 import ModelRepairStore from './model-repair-store.js?v=1';
 import {ModelBones} from './model-bones.js?v=persistent5';
 import {repairNoseSkin} from './pmx-nose-skin.js?v=1';
 import {updateAccessoryIK} from './pmx-accessory-ik.js?v=1';
-import ReactionExpressions from './reaction-expressions.js?v=emotion107';
+import ReactionExpressions from './reaction-expressions.js?v=context-emotion1104';
 import {loadVisibility,applyVisibility} from './model-visibility.js?v=irida101';
 import ModelDance from './model-dance.js?v=phone-deck114';
-import {classifySpeechGesture,speechGestureWeights} from './speech-gesture.js?v=1';
+import {classifySpeechGesture,speechGestureWeights} from './speech-gesture.js?v=conversation1104';
 import {renderPixelRatio} from './render-budget.js?v=startup68';
 import {applyPmxReferenceLighting} from './pmx-reference-lighting.js?v=reference-match16';
+import {detectAvatarVoiceGender} from './avatar-voice.js?v=1';
 
 /**
  * Smart loader for .tga textures.
@@ -227,6 +230,7 @@ export default class ModelViewer {
 
         // Model state
         this.model = null;
+        this.avatarVoiceGender = null;
         this.loadGeneration = 0;
         this.animationBones = {};
         this.activity = 'idle';
@@ -546,6 +550,7 @@ export default class ModelViewer {
     }
 
     setDisplaySize(percent) {
+        this.live2d?.cancelZoom?.();
         const value = Number(percent);
         // Keep a sensible lower bound, but allow wheel zoom to grow past the
         // old 180% ceiling so users can zoom in as far as they need.
@@ -791,13 +796,19 @@ export default class ModelViewer {
         this.live2d?.destroy();this.live2d=null;
         this.renderer.domElement.style.visibility='visible';
     }
-    async _loadLive2D(url) {
+    async _loadLive2D(url, options = {}) {
         const generation=++this.loadGeneration;
-        const loaded=await Live2DViewer.create(url,this);
+        // PIXI caches BaseTextures by URL, so a viewer created for the same model
+        // reuses the textures the previous viewer owns. Disposing that viewer
+        // afterwards freed the textures still in use and every other reload
+        // rendered black, so release the old surface before loading the new one.
+        this._disposeLive2D();
+        const loaded=await Live2DViewer.create(url,this,options);
         if(generation!==this.loadGeneration){loaded.destroy();return null;}
-        this._disposeLive2D();this._disposeObject(this.model);this._disposeObject(this.placeholderGroup);
+        this._disposeObject(this.model);this._disposeObject(this.placeholderGroup);
         this.placeholderGroup=null;this.placeholderMesh=null;this.innerOrb=null;
         this.physics.detach();this.vrm=null;this.model=new THREE.Group();this.live2d=loaded;
+        this.avatarVoiceGender=null;
         this.animationBones={};this.morphMap={};this.morphMeshes=[];this.resolvedVowels={A:'A',I:'I',U:'U',E:'E',O:'O',Blink:'Blink'};this.pmxTextureSlots=[];
         this.allMorphNames=loaded.names;this.physicsInfo=loaded.physicsInfo;
         this.renderer.domElement.style.visibility='hidden';
@@ -855,6 +866,10 @@ export default class ModelViewer {
             const result=await this._loadModelInternal(url, options);
             if(result&&ticket===this._displayLoadTicket){
                 this.lastModelUrl=url;
+                if(!this.live2d){
+                    this.effectsSettings=typeof loadEffectsSettings==='function'?loadEffectsSettings(this):{};
+                    this.setEffects3D(this.effectsSettings);
+                }
                 loadVisibility(this,url);
                 // Imported skinned bounds describe the bind pose. Moving
                 // hair/skirts can escape those cached bounds during dragging.
@@ -906,7 +921,8 @@ export default class ModelViewer {
         // A lighting target belongs to the model whose material was picked.
         this.characterLightingTarget = null;
         this._bloomTargetObjects = [];
-        if (/\.model3\.json(?:\?|$)/i.test(url)) return this._loadLive2D(url);
+        this.avatarVoiceGender = null;
+        if (/\.model3\.json(?:\?|$)/i.test(url)) return this._loadLive2D(url,options);
         this.humanoidInfo = null;
         const isVrm = /\.vrm(?:\?|$)/i.test(url);
         // Keep all PMX imports on the stable spring solver from their first
@@ -1161,6 +1177,7 @@ export default class ModelViewer {
                         this.setQuality(this.quality);
                         this.scene.add(this.model);
 
+                        this._detectAvatarVoiceGender(this.model, 'pmx');
                         // Scan meshes for morph targets
                         this._indexMorphTargets(this.model);
                         bindMaterialControls(this,this.model);
@@ -1345,6 +1362,7 @@ export default class ModelViewer {
         this.placeholderGroup = null;
         this.model = vrm.scene;
         this.vrm = vrm;
+        this._detectAvatarVoiceGender(this.model, 'vrm');
         this.textureReview = null;
         this.scene.add(this.model);
         this._indexMorphTargets(this.model);
@@ -1355,7 +1373,7 @@ export default class ModelViewer {
         }
         this._indexVrmExpressions();
         this.allMorphNames = Object.keys(vrm.expressionManager?.expressionMap || {});
-        this.physicsInfo = this.physics.attachVrm(this.vrm);
+        this.physicsInfo = this.physics.attachVrm(this.vrm,{Joint:VRMSpringBoneJoint,Manager:VRMSpringBoneManager});
         this._vrmJointRest = null;
         this._syncVrmPhysics();
         this.blinkTimer = 0;
@@ -1373,6 +1391,21 @@ export default class ModelViewer {
         });
         this._autoFrame(this.model);
         return { model: this.model, morphs: this.allMorphNames, humanoid: this.humanoidInfo };
+    }
+
+    _detectAvatarVoiceGender(root, format) {
+        const names = [];
+        root.traverse(child => {
+            if (child.isBone && child.name) names.push(child.name);
+            if (!child.isSkinnedMesh) return;
+            const bones = child.geometry?.userData?.MMD?.bones;
+            if (!Array.isArray(bones)) return;
+            for (const bone of bones) {
+                if (bone?.name) names.push(bone.name);
+                if (bone?.englishName) names.push(bone.englishName);
+            }
+        });
+        this.avatarVoiceGender = detectAvatarVoiceGender(names, format);
     }
 
     _validatePmxHumanoid(root) {
@@ -2006,7 +2039,7 @@ export default class ModelViewer {
     }
 
     _shouldAutoBlink() {
-        return !this.userTracking && !this.vtuberTrackingMode;
+        return this.autoBlinkEnabled!==false && !this.userTracking && !this.vtuberTrackingMode;
     }
 
     _applyTrackingRestPose() {
@@ -2179,10 +2212,13 @@ export default class ModelViewer {
         if (factor === 0) this.vrm.springBoneManager.reset?.();
     }
 
-    setEmotionFromText(text) {
+    setEmotionFromText(text, detectedMood = null) {
         // Only restrained brow expressions; mouth vowels remain under lip-sync.
         this.emotion = /\b(sorry|sad|hurt|worried|difficult|upset)\b/i.test(text) ? 'concerned'
             : /\b(wow|yay|awesome|congratulations|excited)\b/i.test(text) ? 'happy' : 'friendly';
+        // The reply's contextual mood is language-independent. Do not replace
+        // a Hindi reassurance with the English-only fallback smile.
+        if(['neutral','happy','amused','concerned','surprised','focused','curious'].includes(detectedMood))this.emotion=detectedMood==='amused'?'happy':detectedMood;
         const chosen=this.replyEmotion?.();if(chosen==='off')this.emotion='neutral';else if(chosen&&chosen!=='auto')this.emotion=chosen==='amused'?'happy':chosen;
         this.gestureStyle = classifySpeechGesture(text);
     }
@@ -2194,6 +2230,7 @@ export default class ModelViewer {
     }
 
     applyHairScreenDrag(dx, dy) {
+        if (this.physicsDraggingEnabled === false) return;
         if (!this.model || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
         // Convert screen displacement into the unscaled MMD solver space.
         const height = Math.max(1,this.renderer.domElement.clientHeight);
@@ -2291,7 +2328,7 @@ export default class ModelViewer {
             && this.activity === 'idle' && this.talkBlend < .01 && this.thinkBlend < .01 && !motion.settling;
         const idleScale = calmIdle ? 0 : 1;
         if(this.physics)this.physics.allowIdleSleep = calmIdle;
-        const breathe = Math.sin(elapsed * 1.6) * idleScale;
+        const breathe = this.autoBreathingEnabled===false ? 0 : Math.sin(elapsed * 1.6) * idleScale;
         const gesture = Math.sin(elapsed * .36) * .45 * idleScale;
         // Keep the AI companion's weight gently shifting after speech ends.
         // The layered slow waves avoid a visible loop or the old six-second
@@ -2710,6 +2747,59 @@ export default class ModelViewer {
             this._initBloom();
             this.bloomPass.strength = this.characterGlow * 1.8;
         }
+        this.live2d?.setGlow?.(this.characterGlow);
+    }
+
+    setOutline(enabled) {
+        // VTube Studio's model outline. PMX materials already carry outlineParameters; the
+        // three.js OutlineEffect renders them as a second pass. Off by default.
+        this.outlineEnabled = !!enabled;
+        if (this.outlineEnabled && !this.outlineEffect) {
+            this.outlineEffect = new OutlineEffect(this.renderer, {
+                defaultThickness: 0.003,
+                defaultColor: [0, 0, 0],
+                defaultAlpha: 1,
+                defaultKeepAlive: true,
+            });
+        }
+        return this.outlineEnabled;
+    }
+
+    _renderScene() {
+        if (this.outlineEnabled && this.outlineEffect) this.outlineEffect.render(this.scene, this.camera);
+        else this.renderer.render(this.scene, this.camera);
+    }
+
+    setEffects3D(settings = {}) {
+        // Same Effects tab as Live2D, applied to the Three.js renderer: the existing bloom
+        // pass for glow, a canvas filter for saturation/contrast, and a blend layer for the
+        // scene colour overlay. Values are saved per model by effects-settings.js.
+        const clamp = (value, low, high) => Math.max(low, Math.min(high, Number(value) || 0));
+        const glow = clamp(settings.glow ?? 0, 0, 1);
+        const saturation = clamp(settings.saturation ?? 1, 0, 2);
+        const contrast = clamp(settings.contrast ?? 1, 0, 2);
+        const overlayColor = typeof settings.overlayColor === 'string' ? settings.overlayColor : '#ffffff';
+        const overlayStrength = clamp(settings.overlayStrength ?? 0, 0, 1);
+        this.effectsSettings = { glow, saturation, contrast, overlayColor, overlayStrength };
+        this.setCharacterGlow(glow);
+        this.setOutline(settings.outline === true);
+        const canvas = this.renderer?.domElement;
+        if (canvas) canvas.style.filter = (saturation !== 1 || contrast !== 1)
+            ? `saturate(${saturation}) contrast(${contrast})` : '';
+        let overlay = this.effectOverlay;
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'model-effect-overlay';
+            overlay.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2;mix-blend-mode:color;opacity:0;background:#fff';
+            if (this.container) {
+                if (getComputedStyle(this.container).position === 'static') this.container.style.position = 'relative';
+                this.container.append(overlay);
+            }
+            this.effectOverlay = overlay;
+        }
+        overlay.style.background = overlayColor;
+        overlay.style.opacity = String(overlayStrength);
+        return this.effectsSettings;
     }
 
     setEnvironmentColor(hex, intensity = 1.0) {
@@ -2753,6 +2843,7 @@ export default class ModelViewer {
             const failed = this.model;
             this.model = null;
             this.vrm = null;
+            this.avatarVoiceGender = null;
             this.animationBones = {};
             this.morphMap = {};
             this.morphMeshes = [];
@@ -2892,19 +2983,19 @@ export default class ModelViewer {
                 const changed=[];
                 for(const object of [...this._bloomTargetObjects,...(this._bloomLights||[])]){changed.push([object,object.layers.mask]);object.layers.enable(bloomLayer);}
                 this.camera.layers.set(bloomLayer);this._blackBloomBackground||=new THREE.Color(0x000000);this.scene.background=this._blackBloomBackground;
-                try{this.renderer.render(this.scene,this.camera);}
+                try{this._renderScene();}
                 finally{this.camera.layers.mask=cameraMask;this.scene.background=background;for(const [object,mask]of changed)object.layers.mask=mask;}
-            }else this.renderer.render(this.scene, this.camera);
+            }else this._renderScene();
             this.bloomCopy.material.uniforms.image.value = this.bloomBase.texture;
             this.renderer.setRenderTarget(this.bloomWork);
             this.bloomCopy.render(this.renderer);
             this.bloomPass.render(this.renderer, null, this.bloomWork, delta, false);
             this.renderer.setRenderTarget(null);
-            this.renderer.render(this.scene, this.camera);
+            this._renderScene();
             const oldAutoClear = this.renderer.autoClear;
             this.renderer.autoClear = false;
             this.bloomFinal.render(this.renderer);
             this.renderer.autoClear = oldAutoClear;
-        } else this.renderer.render(this.scene, this.camera);
+        } else this._renderScene();
     }
 }

@@ -32,6 +32,7 @@ export default class ContinuousMic {
         const recorder = new MediaRecorder(this.stream);
         this.recorder = recorder;
         const chunks = [];
+        let recordTimer;
         let speechMs = 0, lastVoice = 0, consecutiveVoice = 0;
         let noiseFloor = .003;
         const started = performance.now();
@@ -42,7 +43,8 @@ export default class ContinuousMic {
         this.onStatus('Listening…');
         recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
         recorder.onstop = async () => {
-            clearInterval(this.timer);
+            clearInterval(recordTimer);
+            if(this.timer===recordTimer)this.timer=null;
             if (!this.enabled || this.suspended || generation !== this.generation) return;
             if (speechMs >= minimumSpeech && chunks.length) {
                 this.onStatus('Preparing reply…');
@@ -53,7 +55,7 @@ export default class ContinuousMic {
             this._record(generation);
         };
         recorder.start(200);
-        this.timer = setInterval(() => {
+        recordTimer = setInterval(() => {
             if (generation !== this.generation || recorder.state !== 'recording') return;
             this.analyser.getFloatTimeDomainData(samples);
             const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
@@ -75,6 +77,7 @@ export default class ContinuousMic {
             if ((speechMs >= minimumSpeech && now - lastVoice > pauseMs) ||
                 (now - started > 5000 && speechMs < minimumSpeech) || now-started>maximumMs) recorder.stop();
         }, 50);
+        this.timer=recordTimer;
     }
 
     pauseCapture() {

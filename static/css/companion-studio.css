@@ -246,5 +246,3 @@ body.companion-ui-active.desktop-companion #companion-status-text{flex:1 0 100%;
 [data-companion-style][aria-checked="true"] .conversation-switch-track{background:#087fab}
 [data-companion-style][aria-checked="true"] .conversation-switch-track::after{transform:translateX(14px)}
 [data-style-state]{min-width:22px;font-weight:700}
-
-#companion-panel [data-companion-spice][aria-pressed="true"]{outline:2px solid var(--ui-accent,#147caf);outline-offset:1px}

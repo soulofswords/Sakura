@@ -1,9 +1,10 @@
 import {installPersonalControls} from './personal-feature-controls.js?v=2';
 import {wakeCommand} from './sleep-state.js?v=1';
 import {installCameraStyleControls} from './camera-style-controls.js?v=1';
-import {installCompanionRoom} from './companion-room.js?v=wake-walk4';
+import {installCompanionRoom,roomQuestion} from './companion-room.js?v=room-awareness1104';
+import {installGameVramGuard} from './game-vram-guard.js?v=1';
 import {installCompactCompanionControls} from './compact-companion-controls.js?v=voice-enrolment1103';
-import {installStageItems} from './stage-items.js?v=scenery1028';
+import {installStageItems} from './stage-items.js?v=blink12';
 import { appendEvidence } from './response-evidence.js?v=medium103';
 import {installChatAttachments} from './chat-attachments.js?v=context106';
 import {installSystemTools} from './system-tools.js?v=live-count94';
@@ -23,26 +24,37 @@ installButtonFeedback();
 import {finishStartupPresentation} from './startup-presentation.js?v=startup106';
 import {installScreenAudio} from './screen-audio.js?v=media90';
 import {installSpoutControls} from './spout-output.js?v=instances152';
+import {installNDIControls} from './ndi-output.js?v=config2';
+import {installCubismEditor} from './cubism-editor.js?v=exports2';
+import {installCubismReload} from './cubism-reload.js?v=1';
 import {installVirtualCamera} from './virtual-camera.js?v=sakura3';
-import {installMobileLink} from './mobile-link.js?v=camera-style1103';
+import {installRecordingControls} from './recording-output.js?v=media-capture2';
+import {installTwitchPoints} from './twitch-points.js?v=points2';
+import {installTwitchEffects} from './twitch-effects.js?v=twitchfx1';
+import {installTwitchSignin} from './twitch-signin.js?v=1';
+import {installLive2DAdvanced} from './live2d-advanced.js?v=smooth1112';
+import {installPluginBridge,emitPluginEvent} from './plugin-bridge.js?v=vtsapi22';
+import {installVmcSend} from './vmc-send.js?v=vmc2';
+import {installMobileLink} from './mobile-link.js?v=adaptive1112';
 import {installCameraPreview} from './camera-preview.js?v=1';
 import CompanionCamera, {CompanionCameraModes} from './companion-camera.js?v=phone-modes108';
 import {installReminders} from './assistant-reminders.js?v=calendar-context1103';
-import {installExpressionEditor} from './expression-editor.js?v=emotion146';
-import {installModelSettings} from './model-settings.js?v=reference-generic110';
+import {installExpressionEditor} from './expression-editor.js?v=actions1112';
+import {installModelSettings} from './model-settings.js?v=smooth1112';
 import {installVtuberCollab} from './vtuber-collab.js?v=shared-context4';
-import ModelViewer from './model-viewer.js?v=emotion140';
-import AvatarTracking from './avatar-tracking.js?v=camera-style145';
+import ModelViewer from './model-viewer.js?v=avatar-voice1';
+import {avatarVoiceRequest} from './avatar-voice.js?v=1';
+import AvatarTracking from './avatar-tracking.js?v=adaptive1112';
 import {installBroadcastCamera} from './broadcast-camera.js?v=1';
 import ChatReader from './chat-reader.js?v=both1103';
 import LipSync from './lip-sync.js?v=fbx89';
 import RvcVoiceChanger from './rvc-voice-changer.js?v=audio-route5';
-import EyeTracking from './eye-tracking.js?v=cursor-gpu6';
+import EyeTracking from './eye-tracking.js?v=window-origin1106';
 import ScreenShare from './screen-share.js?v=timeline63';
 import ScreenMemory from './screen-memory.js?v=timeline63';
 import {utilityRequest} from './utility-request.js?v=1';
-import {desktopWakeControls} from './desktop-wake-controls.js?v=agent-isolation1102';
-import ContinuousMic from './continuous-mic.js?v=echo-isolation1103';
+import {desktopWakeControls} from './desktop-wake-controls.js?v=conversation1107';
+import ContinuousMic from './continuous-mic.js?v=audit-fixes1104';
 import {installCompanionDefaults} from './companion-defaults.js?v=label2';
 import {installCharacterVoice} from './character-voice.js?v=1';
 import {installVrmSpringControls} from './vrm-spring-controls.js?v=1';
@@ -51,9 +63,16 @@ import {installHotkeyDeckControls} from './hotkey-deck-controls.js?v=1';
 import {installLiveChatControls} from './live-chat-controls.js?v=both1103';
 import './memory-archaeology.js?v=calendar-context1103';
 import {installInitiativeControls} from './proactive-state.js?v=1';
-import {createSpeechInterrupt,isSpeechInterrupt} from './speech-interrupt.js?v=interrupt105';
-import { speakPhrases as runSpeechPhrases } from './speech-pipeline.js?v=latency94';
-const speakPhrases=(text,generate,play,isCurrent=()=>true)=>companionSleeping?Promise.resolve():runSpeechPhrases(text,generate,play,()=>!companionSleeping&&isCurrent());
+import {createSpeechInterrupt,parseSpeechInterrupt,createPlaybackEchoGuard} from './speech-interrupt.js?v=barge-in1107';
+import { speakPhrases as runSpeechPhrases } from './speech-pipeline.js?v=echo-reference1106';
+import {bindPerformanceViewer,applySentencePerformance,performancePause} from './companion-performance.js?v=avatar-voice1';
+import {providerCommand,changeConversationProvider} from './conversation-provider.js?v=conversation1104';
+import {installCompanionTaskCard,installCompanionTaskList,companionTaskSelection} from './companion-task-cards.js?v=task-feedback1106';
+const speechEcho=createPlaybackEchoGuard();
+const speakPhrases=(text,generate,play,isCurrent=()=>true)=>companionSleeping?Promise.resolve():runSpeechPhrases(text,generate,async(audio,first,phrase)=>{
+    const reference=speechEcho.remember(phrase);
+    try{return await play(audio,first);}finally{if(reference)speechEcho.finish(reference);}
+},()=>!companionSleeping&&isCurrent());
 import {createVoiceRuntime} from './voice-runtime.js?v=1';
 
 const continuousMicBtn = document.getElementById('continuous-mic-btn');
@@ -65,6 +84,7 @@ function wakeCompanion(){if(!viewer?.companionRoom?.act('home'))window.dispatchE
 window.addEventListener('sakura-companion-sleep',async event=>{
     companionSleeping=event.detail?.sleeping===true;const epoch=++sleepMicEpoch;
     if(companionSleeping){
+        continuousMic.conversationActive=false;temporaryFollowupMic=false;interruptFollowupUntil=0;clearTimeout(interruptFollowupTimer);
         lipSync?.stop();speechInterrupt.stop();viewer?.reactionExpressions?.clear();
         listeningStatus.textContent='Sleeping · say wake up Sakura or your wake phrase. Tasks and automations continue.';
         if(nativeWake.enabled()&&!continuousMic.enabled){
@@ -75,43 +95,84 @@ window.addEventListener('sakura-companion-sleep',async event=>{
 });
 let lastDirectReplyAt = 0;
 let speechRecognitionBusy = 0;
+let lastSpeakerRejectionAt = 0;
 const continuousMic = new ContinuousMic(blob => {
     if(chatBusy||lipSync?.isPlaying)return;
     return sendAudioForSTT(blob, { continuous: true });
 }, status => {
+    if(temporaryFollowupMic&&(status==='Hearing you…'||status==='Preparing reply…'))keepInterruptFollowupOpen();
     if (status !== 'Listening…') lastMicActivity = Date.now();
     listeningStatus.textContent = companionSleeping?'Sleeping · say wake up Sakura or your wake phrase':status;
+    if(viewer)viewer.listening=status==='Hearing you…'&&!companionSleeping&&!chatBusy&&!trackingOnly&&!vtuberEnabled&&!document.body.classList.contains('agent-mode');
     continuousMicBtn.setAttribute('aria-pressed', String(continuousMic.enabled));
     continuousMicBtn.textContent = continuousMic.enabled ? '🎤 Pause mic' : '🎤 Listen';
 });
 window.addEventListener('pagehide', () => continuousMic.stop());
+window.sakuraPauseForVoiceEnrolment=async active=>{
+    if(active){
+        if(chatBusy||speechRecognitionBusy||reactionBusy||lipSync?.isPlaying||trackingOnly||vtuberEnabled||aiVtuberStarting||document.body.classList.contains('agent-mode'))return false;
+        globalThis.sakuraVoiceEnrolmentActive=true;
+        try{continuousMic.pauseCapture();speechInterrupt.stop();await nativeWake.pause(true);}
+        catch(error){globalThis.sakuraVoiceEnrolmentActive=false;if(continuousMic.enabled)continuousMic.resumeCapture();throw error;}
+    }else{
+        globalThis.sakuraVoiceEnrolmentActive=false;
+        if(continuousMic.enabled)continuousMic.resumeCapture();
+        await nativeWake.pause(companionSleeping||chatBusy);
+    }
+    return true;
+};
 let speechInputUsed=false, interruptFollowupUntil=0, interruptFollowupTimer=null, temporaryFollowupMic=false;
+function keepInterruptFollowupOpen(){
+    clearTimeout(interruptFollowupTimer);
+    interruptFollowupUntil=Date.now()+60000;
+    interruptFollowupTimer=setTimeout(()=>{
+        if(!temporaryFollowupMic)return;
+        if(speechRecognitionBusy>0||chatBusy||lipSync?.isPlaying){keepInterruptFollowupOpen();return;}
+        interruptFollowupUntil=0;temporaryFollowupMic=false;continuousMic.conversationActive=false;
+        if(!currentSettings.wake_word_enabled||window.pywebview?.api?.set_wake_listener)continuousMic.stop();
+        else listeningStatus.textContent='Say your wake phrase to start another conversation.';
+        void nativeWake.pause(companionSleeping);
+        void nativeWake.sync(true);
+    },60000);
+}
+async function beginSpokenConversation(){
+    if(companionSleeping||trackingOnly||vtuberEnabled||aiVtuberStarting||document.body.classList.contains('agent-mode'))return;
+    continuousMic.conversationActive=true;
+    temporaryFollowupMic=!continuousMic.userRequested;
+    try{
+        await nativeWake.pause(true);
+        await nativeWake.sync(true);
+        if(!continuousMic.conversationActive||companionSleeping||trackingOnly||vtuberEnabled||aiVtuberStarting||document.body.classList.contains('agent-mode'))return;
+        if(!continuousMic.enabled)await continuousMic.start(selectedMicId);
+        if(temporaryFollowupMic)keepInterruptFollowupOpen();
+    }catch(error){
+        continuousMic.conversationActive=false;temporaryFollowupMic=false;interruptFollowupUntil=0;
+        await nativeWake.pause(companionSleeping);await nativeWake.sync(true);
+        listeningStatus.textContent='Click the microphone to continue the conversation.';
+    }
+}
 const speechInterrupt=createSpeechInterrupt({
     createMic:(...args)=>new ContinuousMic(...args),
     allowed:()=>!document.body.classList.contains('agent-mode')&&!trackingOnly&&!vtuberEnabled&&!aiVtuberStarting&&(speechInputUsed||continuousMic.enabled||nativeWake.enabled()),
     wakePhrase:()=>currentSettings.wake_word||'hey sakura',
+    isEcho:(text,capturedAt)=>speechEcho.matches(text,capturedAt),
     recognize:async blob=>{
         const form=new FormData();form.append('audio',blob,'interrupt.webm');
-        const response=await fetch('/api/stt',{method:'POST',body:form});
+        const response=await fetch('/api/stt',{method:'POST',body:form,signal:AbortSignal.timeout(8000)});
         if(!response.ok)return '';
-        return (await response.json()).text||'';
+        const result=await response.json();
+        return result.speaker_rejected?'':result.text||'';
     },
-    interrupt:async()=>{
+    interrupt:async(followup='')=>{
         if(document.body.classList.contains('agent-mode'))return;
         document.getElementById('interrupt-btn').click();
-        interruptFollowupUntil=Date.now()+15000;
-        listeningStatus.textContent='Paused. Ask your next question.';
-        if(!continuousMic.enabled){
-            if(nativeWake.enabled())await nativeWake.pause(true);
-            if(document.body.classList.contains('agent-mode'))return;
-            temporaryFollowupMic=true;
-            try{await continuousMic.start(selectedMicId);}
-            catch(error){temporaryFollowupMic=false;interruptFollowupUntil=0;await nativeWake.pause(companionSleeping);listeningStatus.textContent='Speech stopped. Click the microphone to ask your next question.';return;}
-            clearTimeout(interruptFollowupTimer);
-            interruptFollowupTimer=setTimeout(()=>{
-                interruptFollowupUntil=0;temporaryFollowupMic=false;continuousMic.stop();void nativeWake.pause(companionSleeping);
-            },15000);
+        await beginSpokenConversation();
+        if(followup){
+            interruptFollowupUntil=0;clearTimeout(interruptFollowupTimer);
+            speechInputUsed=true;chatInput.value=followup;
+            await handleSendMessage();return;
         }
+        listeningStatus.textContent='Paused. Ask your next question.';
     },
 });
 window.addEventListener('pagehide',()=>{speechInterrupt.stop();clearTimeout(interruptFollowupTimer);});
@@ -197,10 +258,10 @@ const screenViewStatus = document.getElementById('screen-view-status');
 const screenShare = new ScreenShare((enabled, starting) => {
     if (enabled && !screenWasEnabled && !trackingOnly && !vtuberEnabled && !aiVtuberStarting && !continuousMic.enabled) {
         screenStartedMic = true;
-        startDesktopListening().then(() => {if (!screenShare.enabled || vtuberEnabled || aiVtuberStarting) continuousMic.stop();});
+        startDesktopListening().then(() => {if (vtuberEnabled || aiVtuberStarting || (!screenShare.enabled&&!continuousMic.userRequested)) continuousMic.stop();});
     }
     screenWasEnabled = enabled;
-    if (!enabled && screenStartedMic) {continuousMic.stop(); screenStartedMic = false;}
+    if (!enabled && screenStartedMic) {if(!continuousMic.userRequested)continuousMic.stop(); screenStartedMic = false;}
     if (!enabled) {
         reactionsEnabled = false;
         screenReactBtn.textContent = '💬 Reactions off';
@@ -234,6 +295,7 @@ const ensureKokoroReady=createVoiceRuntime(()=>currentVoiceId);
 let allRvcModels = [];          // from /api/voices (rvc_models)
 let allPmxModels = [];          // from /api/models
 let currentVoiceId = 'kokoro_af_heart';
+let avatarVoiceMode = 'automatic';
 let voiceSaveQueue = Promise.resolve();
 let voiceSelectionGeneration = 0;
 let selectedPmxPath = '';
@@ -291,6 +353,7 @@ const testVoiceBtn      = document.getElementById('test-voice-btn');
 const voiceTestStatus   = document.getElementById('voice-test-status');
 const saveVoiceBtn      = document.getElementById('save-voice-btn');
 const voiceSaveMsg      = document.getElementById('voice-save-msg');
+const avatarVoiceModeSelect = document.getElementById('avatar-voice-mode');
 
 // DOM — Theme & Environment
 const themeBtn                = document.getElementById('theme-btn');
@@ -405,16 +468,20 @@ async function saveAiSettings(clearKey = false, clearBrave = false) {
 
 async function testAiConnection() {
     const button = document.getElementById('test-ai-connection');
+    if(button.disabled)return;
     button.disabled = true;
     button.setAttribute('aria-busy','true');
     aiSaveStatus.textContent = 'Testing saved connection…';
     try {
-        if (!await saveAiSettings()) return;
-        const response = await fetch('/api/llm/test', { method: 'POST' });
+        const saved=await saveAiSettings();
+        if(!saved){if(saved===undefined)aiSaveStatus.textContent='An AI settings change is already running. Wait for it to finish, then test again.';return;}
+        clearTimeout(aiSaveStatus._flashTimer);
+        aiSaveStatus.textContent='Testing saved connection… Gemini overloads are retried briefly.';
+        const response = await fetch('/api/llm/test', { method: 'POST', signal:AbortSignal.timeout(90000) });
         const data = await response.json();
         if (!response.ok || !data.ok) throw new Error(data.error || 'Connection failed.');
-        flashMsg(aiSaveStatus, data.message, 8000);
-    } catch (err) { flashMsg(aiSaveStatus, err.message, 8000); }
+        aiSaveStatus.textContent=data.message;
+    } catch (err) { aiSaveStatus.textContent=err.name==='TimeoutError'?'Connection test timed out. Check your network or try another available model.':err.message; }
     finally { button.disabled = false;button.removeAttribute('aria-busy'); }
 }
 
@@ -439,8 +506,8 @@ let identityTimer = null;
 let currentSettings = { assistant_name: 'Sakura', wake_word: 'hey sakura', wake_word_enabled: false };
 window.addEventListener('sakura-reply-emotion',event=>{if(['auto','off','happy','concerned','amused','surprised','focused'].includes(event.detail?.value)){currentSettings.avatar_emotion=event.detail.value;viewer?.reactionExpressions?.clear();}});
 let wakeCommandDeadline = 0;
-const nativeWake=desktopWakeControls({continuousMic,settings:()=>currentSettings,blocked:()=>document.body.classList.contains('agent-mode')||trackingOnly||vtuberEnabled||aiVtuberStarting,
-    receive:async text=>{wakeCommandDeadline=0;if(companionSleeping)wakeCompanion();chatInput.value=text;await handleSendMessage();},status:text=>{listeningStatus.textContent=text;}});
+const nativeWake=desktopWakeControls({continuousMic,settings:()=>currentSettings,blocked:()=>globalThis.sakuraVoiceEnrolmentActive||document.body.classList.contains('agent-mode')||trackingOnly||vtuberEnabled||aiVtuberStarting,
+    receive:async text=>{wakeCommandDeadline=0;if(companionSleeping)wakeCompanion();await beginSpokenConversation();chatInput.value=text;await handleSendMessage();},status:text=>{listeningStatus.textContent=text;}});
 
 
 // ─────────────────────────── Custom Dropdown System ───────────────────────────
@@ -660,21 +727,26 @@ window.addEventListener('DOMContentLoaded', async () => {
         if(enabled&&trackingOnly)return;
         const active=document.body.classList.contains('agent-mode');
         if(active===enabled)return;
+        const transition=(globalThis.sakuraAgentModeTransition||0)+1;
+        globalThis.sakuraAgentModeTransition=transition;
         if(enabled)companionReturnCompact=document.body.classList.contains('desktop-companion');
         document.body.classList.toggle('agent-mode',enabled);
         agentModeButton.textContent=enabled?'Companion mode':'Agent mode';
         agentModeButton.setAttribute('aria-pressed',String(enabled));
         if(enabled){
+            continuousMic.conversationActive=false;temporaryFollowupMic=false;interruptFollowupUntil=0;
             continuousMic.stop();speechInterrupt.stop();clearTimeout(interruptFollowupTimer);
             ++chatReplyGeneration;replyController?.abort();
             if(mediaRecorder?.state==='recording')mediaRecorder.stop();
             isRecording=false;micBtn.classList.remove('recording');
             await nativeWake.sync(true);
+            if(transition!==globalThis.sakuraAgentModeTransition)return;
             if(agentFrame.src==='about:blank')agentFrame.src='/agent?embedded=1';
             document.body.classList.remove('transparent-mode');document.documentElement.classList.remove('transparent-mode');
         }else{
             agentFrame.src='about:blank';
             await window.applyLibraryMode?.(!companionReturnCompact);
+            if(transition!==globalThis.sakuraAgentModeTransition)return;
             chatPanel.classList.remove('minimized');
             chatBubbleBtn.classList.add('hidden');
         }
@@ -773,7 +845,19 @@ window.addEventListener('DOMContentLoaded', async () => {
         installStageItems(viewer);
         installCompanionRoom(viewer);
         installSpoutControls(()=>viewer);
+        viewer.ndiOutput = installNDIControls(()=>viewer);
+        installCubismEditor(()=>viewer);
+        installCubismReload(()=>viewer,(url,live2dRevision)=>loadModelFromUrl(url,false,{live2dRevision}));
         installVirtualCamera(()=>viewer);
+        installRecordingControls(()=>viewer);
+        installPluginBridge(()=>viewer);
+        installVmcSend(()=>viewer);
+        viewer.twitchEffects=installTwitchEffects(viewer);
+        installTwitchSignin();
+        const advancedControls=installLive2DAdvanced(()=>viewer);
+        document.querySelector('[data-model-tab="parameters"]')?.addEventListener('click',()=>advancedControls?.refresh());
+        installTwitchPoints(event=>viewer.twitchEffects?.reward(event));
+        bindPerformanceViewer(()=>viewer);
         window.sakuraExpressionEditor = installExpressionEditor(()=>viewer, ()=>selectedPmxPath || lastGoodModelUrl || 'none');
         window.sakuraModelSettings = installModelSettings(()=>viewer, ()=>selectedPmxPath || lastGoodModelUrl || 'none', refreshPmxTextureSelector,()=>selectedMicId,
             key=>loadModelFromUrl('/models/'+key.split('/').map(encodeURIComponent).join('/')));
@@ -782,6 +866,15 @@ window.addEventListener('DOMContentLoaded', async () => {
         const migrated = {off:0,subtle:.55,normal:1,lively:1.5}[localStorage.getItem('sakura_physics_mode')] ?? 1;
         const previousStrength = Number(localStorage.getItem('sakura_physics_strength') ?? migrated);
         viewer.physicsEnabled = localStorage.getItem('sakura_physics_enabled') !== 'false';
+        viewer.physicsDraggingEnabled = localStorage.getItem('sakura_physics_dragging') !== 'false';
+        const draggingToggle=document.getElementById('physics-dragging');
+        if(draggingToggle){
+            draggingToggle.checked=viewer.physicsDraggingEnabled;
+            draggingToggle.onchange=()=>{
+                viewer.physicsDraggingEnabled=draggingToggle.checked;
+                localStorage.setItem('sakura_physics_dragging',String(draggingToggle.checked));
+            };
+        }
         applyPhysicsStrength(savedStrength === null ? Math.max(0,(previousStrength-1)*3) : Number(savedStrength), false);
         viewer.setWindStrength(Number(localStorage.getItem('sakura_physics_wind') || 0));
         updatePhysicsUI(viewer.physics.mode);
@@ -793,17 +886,19 @@ window.addEventListener('DOMContentLoaded', async () => {
             if(!safe)return Promise.resolve();
             agentSpeechQueue=agentSpeechQueue.catch(()=>{}).then(async()=>{
                 if(companionSleeping)return;
-                const response=await fetch('/api/tts/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:safe})});
+                const response=await fetch('/api/tts/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(avatarVoiceRequest(safe, viewer?.avatarVoiceGender))});
                 const speech=await response.json();if(!response.ok)throw Error(speech.error||'Speech is unavailable.');
                 if(speech.audio&&lipSync&&!companionSleeping)await lipSync.playWithLipSync(speech.audio);
             });
             return agentSpeechQueue;
         };
         lipSync.onAudioActive=async value=>{
-            if(value)continuousMic.pauseCapture();else continuousMic.resumeCapture();
-            await nativeWake.audioActive(value);
+            // A reply may contain several streamed phrases. Keep speaker audio
+            // out of normal STT during synthesis gaps as well as playback.
+            if(value)continuousMic.pauseCapture();else if(!chatBusy)continuousMic.resumeCapture();
             if(value)void speechInterrupt.start(selectedMicId);
             else if(!chatBusy)speechInterrupt.stop();
+            await nativeWake.audioActive(value);
         };
         rvcVoiceChanger = new RvcVoiceChanger(lipSync, message => {
             const status = document.getElementById('vtuber-rvc-changer-status');
@@ -815,6 +910,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         if(startupStatus)startupStatus.textContent='3D renderer unavailable. Companion controls remain available.';
     }
     setupEvents();
+    controlPlugins();
     setupAvatarTracking();
     const companionCameraModes=new CompanionCameraModes({objectCamera:companionCamera,avatarTracking,viewer});
     installCameraPreview(()=>avatarTracking,()=>viewer);
@@ -931,7 +1027,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         const greetingGeneration=chatReplyGeneration;
         const greeting=await(await fetch('/api/assistant/greeting',{method:'POST'})).json();
         if(greeting.reply){addMessage(greeting.reply,'sakura');await ensureKokoroReady();
-            const speech=await(await fetch('/api/tts/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:greeting.reply})})).json();
+            const speech=await(await fetch('/api/tts/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(avatarVoiceRequest(greeting.reply, viewer?.avatarVoiceGender))})).json();
             if(speech.audio&&greetingGeneration===chatReplyGeneration&&!trackingOnly)await lipSync.playWithLipSync(speech.audio);
         }
     }catch(error){console.warn('Startup greeting speech unavailable',error);}
@@ -965,6 +1061,42 @@ function updateTransparencyShortcut() {
     const shortcut=currentSettings.transparency_hotkey || 'Ctrl+Shift+T';
     document.getElementById('transparency-shortcut-label').textContent=shortcut;
     bgToggleBtn.title='Toggle streaming transparency ('+shortcut+')';
+}
+function controlPlugins() {
+    const toggle=document.getElementById('plugins-enabled'),portInput=document.getElementById('plugin-port'),
+        status=document.getElementById('plugins-status'),keyLine=document.getElementById('plugin-key-line'),
+        reveal=document.getElementById('plugin-key-reveal'),regenerate=document.getElementById('plugin-key-regenerate');
+    if(!toggle||!status)return;
+    let key='',timer=null;
+    const describe=data=>{
+        if(data.error){status.textContent=data.error;return;}
+        toggle.checked=!!data.enabled;
+        status.textContent=data.enabled
+            ?`Listening on ws://127.0.0.1:${data.port} · ${data.clients} plugin${data.clients===1?'':'s'} connected · window ${data.page_connected?'connected':'not connected'}`
+            :'Plugin API is off.';
+        key=data.key||'';
+        keyLine.hidden=!(key&&reveal.getAttribute('aria-pressed')==='true');
+        if(!keyLine.hidden)keyLine.textContent=`Key: ${key}`;
+    };
+    async function refresh(){try{describe(await (await fetch('/api/plugins/status')).json());}catch(_){status.textContent='Plugin status unavailable.';}}
+    async function configure(body){
+        toggle.disabled=true;
+        try{
+            const response=await fetch('/api/plugins/configure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+            const data=await response.json().catch(()=>({}));
+            if(!response.ok)throw Error(data.error||'The plugin API could not be configured.');
+            if(body.enabled){clearInterval(timer);timer=setInterval(refresh,4000);}
+            else{clearInterval(timer);timer=null;}
+            await refresh();
+        }catch(error){status.textContent=error.message;toggle.checked=false;}
+        finally{toggle.disabled=false;}
+    };
+    toggle.onchange=()=>configure({enabled:toggle.checked,port:Number(portInput.value)||8001});
+    portInput.onchange=()=>{if(toggle.checked)configure({enabled:true,port:Number(portInput.value)||8001});};
+    reveal.onclick=()=>{const on=reveal.getAttribute('aria-pressed')!=='true';reveal.setAttribute('aria-pressed',String(on));keyLine.hidden=!on||!key;if(on)keyLine.textContent=`Key: ${key}`;};
+    regenerate.onclick=()=>configure({enabled:toggle.checked,port:Number(portInput.value)||8001,regenerate:true});
+    window.addEventListener('pagehide',()=>{clearInterval(timer);if(toggle.checked)navigator.sendBeacon('/api/plugins/configure',new Blob([JSON.stringify({enabled:false,port:Number(portInput.value)||8001})],{type:'application/json'}));});
+    refresh();
 }
 
 function setupEvents() {
@@ -1041,9 +1173,10 @@ function setupEvents() {
         speechInterrupt.stop();clearTimeout(interruptFollowupTimer);interruptFollowupUntil=0;
         speechInputUsed=false;
         const wasTemporary=temporaryFollowupMic;
+        continuousMic.conversationActive=false;
         if(wasTemporary)continuousMic.stop();
         temporaryFollowupMic=false;
-        if (nativeWake.enabled()){wakeWordToggle.checked=false;continuousMic.userRequested=false;sleepMicTemporary=false;continuousMic.stop();await saveAppSettings();await nativeWake.sync(true);}
+        if (nativeWake.enabled()||(wasTemporary&&currentSettings.wake_word_enabled)){wakeWordToggle.checked=false;continuousMic.userRequested=false;sleepMicTemporary=false;continuousMic.stop();await saveAppSettings();await nativeWake.sync(true);}
         else if (continuousMic.enabled) {continuousMic.userRequested=false;continuousMic.stop();}
         else if(!wasTemporary)startDesktopListening(true);
     });
@@ -1174,6 +1307,7 @@ function setupEvents() {
         button.disabled = true;
         vtuberResumeMic = continuousMic.enabled;
         aiVtuberStarting = true;
+        continuousMic.conversationActive=false;temporaryFollowupMic=false;interruptFollowupUntil=0;clearTimeout(interruptFollowupTimer);
         continuousMic.stop();
         if (mediaRecorder?.state === "recording") {
             mediaRecorder.onstop = () => mediaRecorder.stream.getTracks().forEach(track => track.stop());
@@ -1311,6 +1445,7 @@ function setupEvents() {
         replyController?.abort();
         lipSync?.stop();
         chatBusy = false;
+        continuousMic.resumeCapture();
         removeTypingIndicator();
         hideSpeechBubble();
         viewer?.setActivity('idle');
@@ -1448,6 +1583,13 @@ function setupEvents() {
     // Voice test & save
     testVoiceBtn.addEventListener('click', testCurrentVoice);
     saveVoiceBtn.addEventListener('click', saveVoiceSettings);
+    avatarVoiceModeSelect?.addEventListener('change', async () => {
+        const previousMode = avatarVoiceMode;
+        setAvatarVoiceMode(avatarVoiceModeSelect.value);
+        const requestedMode = avatarVoiceMode;
+        await saveVoiceSettings();
+        if (currentSettings?.avatar_voice_mode !== requestedMode) setAvatarVoiceMode(previousMode);
+    });
 
     // Models tab buttons
     refreshModelsModal.addEventListener('click', loadModelsList);
@@ -1521,6 +1663,7 @@ async function loadAppSettings() {
 }
 
 function applySettingsUI(s) {
+    const vramClose=document.getElementById('game-vram-auto-close');if(vramClose)vramClose.checked=s.game_vram_auto_close_enabled!==false;
     document.getElementById('preserve-configuration').checked=s.preserve_configuration_on_reinstall !== false;
     document.getElementById('transparency-hotkey').value=s.transparency_hotkey || '';
     updateTransparencyShortcut();
@@ -1562,6 +1705,8 @@ function applySettingsUI(s) {
     if (panelTitleText)     panelTitleText.textContent = `💬 Chat with ${s.assistant_name || 'Sakura'}`;
 
     // Apply saved voice
+    avatarVoiceMode = s.avatar_voice_mode === 'preset' ? 'preset' : 'automatic';
+    if (avatarVoiceModeSelect) avatarVoiceModeSelect.value = avatarVoiceMode;
     if (s.selected_voice) {
         currentVoiceId = s.selected_voice;
         if (voiceQuickSelect) voiceQuickSelect.value = s.selected_voice;
@@ -1642,6 +1787,7 @@ async function loadVoicesList() {
         const current   = data.current || {};
 
         currentVoiceId = current.selected_voice || 'kokoro_af_heart';
+        if (current.avatar_voice_mode) setAvatarVoiceMode(current.avatar_voice_mode);
 
         renderVoiceGrid();
         renderRvcModelsList();
@@ -1781,6 +1927,11 @@ function renderRvcModelsList() {
     });
 }
 
+function setAvatarVoiceMode(mode) {
+    avatarVoiceMode = mode === 'preset' ? 'preset' : 'automatic';
+    if (avatarVoiceModeSelect) avatarVoiceModeSelect.value = avatarVoiceMode;
+}
+
 async function applyVoiceById(id) {
     if (!id) return;
     if (chatBusy || reactionBusy || lipSync?.isPlaying) {
@@ -1789,15 +1940,19 @@ async function applyVoiceById(id) {
         return;
     }
     const previousVoiceId = currentVoiceId;
+    const previousMode = avatarVoiceMode;
     const changerWasActive = typeof rvcVoiceChanger !== 'undefined' && rvcVoiceChanger?.active;
     if (changerWasActive) rvcVoiceChanger.pauseForVoiceSwitch();
     currentVoiceId = id;
     selectVoiceCard(id);
+    // A manually chosen voice must stay selected even for models with auto-detected gender.
+    setAvatarVoiceMode('preset');
     ++chatReplyGeneration;
     lipSync?.stop();
     await saveVoiceSettings();
     if (currentVoiceId===id && currentSettings?.selected_voice!==id) {
         selectVoiceCard(previousVoiceId);
+        setAvatarVoiceMode(previousMode);
         rvcVoiceChanger?.resumeAfterVoiceSwitch();
         return;
     }
@@ -1918,6 +2073,7 @@ async function saveVoiceSettings() {
             ++voiceSelectionGeneration;
             if (currentVoiceId === payload.selected_voice) {
                 currentSettings = data.settings;
+                if (currentSettings?.avatar_voice_mode) setAvatarVoiceMode(currentSettings.avatar_voice_mode);
                 flashMsg(voiceSaveMsg, data.voice_notice || 'Voice applied ✓');
                 if(data.voice_notice)addMessage(`ℹ️ ${data.voice_notice}`, 'sakura');
             }
@@ -1936,6 +2092,7 @@ function buildVoicePayload() {
     const preset = allVoicePresets.find(p => p.id === currentVoiceId);
     return {
         selected_voice:  currentVoiceId,
+        avatar_voice_mode: avatarVoiceMode,
         tts_pitch:       preset?.pitch || '+0Hz',
         tts_rate:        preset?.rate || '+0%',
         rvc_model:       rvcModel ? rvcModel.pth : '',
@@ -2149,7 +2306,8 @@ async function savePmxTextureChoice(reset) {
 
 let lastGoodModelUrl = null;
 let modelRecoveryGeneration = 0;
-async function loadModelFromUrl(url, recovering = false) {
+window.sakuraLoadModel = (url) => loadModelFromUrl(url);
+async function loadModelFromUrl(url, recovering = false, options = {}) {
     const attempt = ++modelRecoveryGeneration;
     if (detectedMorphsEl) detectedMorphsEl.textContent = '';
     addMessage(`⏳ Loading 3D model: ${url.split('/').pop()}...`, 'sakura');
@@ -2158,6 +2316,7 @@ async function loadModelFromUrl(url, recovering = false) {
         const modelKey = decodeURIComponent(url.replace(/^\/models\//, '').split(/[?#]/, 1)[0]);
         const savedGlitchPolicy = localStorage.getItem(glitchFixStorageKey(modelKey));
         const result = await viewer.loadModel(url, {
+            live2dRevision: options.live2dRevision,
             lowMemory:gameActive,
             glitchFixPolicy: savedGlitchPolicy === null ? 'auto' : savedGlitchPolicy === 'true' ? 'on' : 'off',
         });
@@ -2165,6 +2324,14 @@ async function loadModelFromUrl(url, recovering = false) {
         if (result.notice) addMessage(result.notice, 'sakura');
         lastGoodModelUrl = url;
         selectedPmxPath = decodeURIComponent(url.replace(/^\/models\//, ''));
+        // VTube Studio keeps tracking settings per model; restore this model's profile.
+        try {
+            const profile = JSON.parse(localStorage.getItem('sakura_tracking_profile:' + selectedPmxPath) || 'null');
+            if (profile && typeof profile === 'object') {
+                trackingOptions = {...trackingDefaults, ...profile};
+                applyTrackingOptions();
+            }
+        } catch (_) { /* keep the current profile */ }
         window.dispatchEvent(new Event('sakura-character-loaded'));
         window.sakuraExpressionEditor?.refresh();
         await window.sakuraModelSettings?.refresh();
@@ -2172,6 +2339,7 @@ async function loadModelFromUrl(url, recovering = false) {
         syncModelSelectors();
         save_setting_silent({ selected_model: selectedPmxPath });
         addMessage(`✨ Model loaded! (${result.morphs.length} morph targets detected)`, 'sakura');
+        emitPluginEvent('ModelLoadedEvent', { modelLoaded: true, modelName: decodeURIComponent(url.split('/').pop() || ''), modelID: url });
         console.info('Character physics:', result.physics || 'unavailable');
         updateGlitchFixUI();
         updatePhysicsUI(localStorage.getItem('sakura_physics_mode') || 'normal');
@@ -2520,8 +2688,11 @@ async function playTestAudioTone() {
     osc.start(); osc.stop(audioCtx.currentTime + 0.5);
 }
 
+window.addEventListener('sakura-room-inspect-request',()=>{if(chatBusy||trackingOnly||companionSleeping)return;chatInput.value='Explore the room and tell me what kind of room it is.';void handleSendMessage();});
+
 // ─────────────────────────── Chat & AI ───────────────────────────
 async function handleSendMessage() {
+    if(globalThis.sakuraVoiceEnrolmentActive){listeningStatus.textContent='Finish recording your voice profile before chatting.';return;}
     if (trackingOnly) return;
     if(companionSleeping){const wake=wakeCommand(chatInput.value,currentSettings.wake_word||'hey sakura');if(!wake.wake){listeningStatus.textContent='Sleeping · say wake up Sakura or your wake phrase';return;}wakeCompanion();chatInput.value=wake.command;if(!wake.command)return;}
     if(chatAttachments.busy()){listeningStatus.textContent='Wait for the file to finish loading.';return;}
@@ -2549,18 +2720,26 @@ async function handleSendMessage() {
     try {
         await nativeWake.pause(true);
         await voiceSaveQueue;
+        const providerIntent=attachedIds.length===0?providerCommand(text):null;
         const plainGreeting = /^(?:hello|hi|hey|hii+|hiya|namaste|नमस्ते)[!.\s]*$/iu.test(text);
-        const noVision=attachedIds.length>0||plainGreeting||utilityRequest(text);
-        const screenImage = noVision ? null : await screenShare.snapshot();
+        const noVision=attachedIds.length>0||plainGreeting||!!providerIntent||utilityRequest(text);
+        const inspectingRoom=!noVision&&roomQuestion(text)&&viewer?.companionRoom?.enabled;
+        const roomImage=inspectingRoom?viewer.companionRoom.captureInspection():null;
+        const roomState=inspectingRoom?viewer.companionRoom.context():null;
+        const screenImage = inspectingRoom ? roomImage : (noVision ? null : await screenShare.snapshot());
         const appearanceQuestion = /\b(?:your|ur|hair|eyes?|clothes|outfit|avatar|appearance|that girl)\b|बाल|आँख|कपड़े/iu.test(text);
-        const avatarImage = screenImage && (appearanceQuestion || currentSettings.avatar_presentation==='auto' || !currentSettings.avatar_presentation) ? viewer?.captureAvatar() : null;
-        const cameraImage = !noVision && !trackingOnly && !vtuberEnabled && document.getElementById('companion-camera-mode')?.value==='objects' ? companionCamera.snapshot() : null;
+        const avatarImage = !roomImage&&screenImage && (appearanceQuestion || currentSettings.avatar_presentation==='auto' || !currentSettings.avatar_presentation) ? viewer?.captureAvatar() : null;
+        const cameraImage = !inspectingRoom && !noVision && !trackingOnly && !vtuberEnabled && document.getElementById('companion-camera-mode')?.value==='objects' ? companionCamera.snapshot() : null;
+        const screenFrames=noVision||inspectingRoom?[]:screenShare.recentFrames();
         if (generation !== chatReplyGeneration) return;
-        const res  = await fetch('/api/chat', {
+        const providerResult=providerIntent?await changeConversationProvider(providerIntent,{signal:controller.signal}):null;
+        if(generation!==chatReplyGeneration)return;
+        if(providerResult){currentSettings=providerResult.settings;applySettingsUI(currentSettings);}
+        const res  = providerResult?{json:async()=>providerResult}:await (window.sakuraDialogueRequest||fetch)('/api/chat', {
             signal: controller.signal,
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text, camera_expression:Date.now()-(window.sakuraCameraExpression?.at||0)<3000?window.sakuraCameraExpression.values:undefined,shared_context:window.sakuraSharedContext||[], game_name:gameActive?detectedGameName:null, attachments:attachedIds, ai_vtuber:vtuberEnabled, screen_frames: noVision ? [] : screenShare.recentFrames(), defer_audio: true, avatar_room:!trackingOnly?viewer?.companionRoom?.capabilities():undefined, avatar_can_dance:!!viewer?.dance?.supported(), avatar_can_greet:!!viewer?.dance?.supported()&&['chest','rightArm','rightElbow','rightWrist'].every(k=>viewer.animationBones?.[k]?.bone), avatar_can_chest_tap:!!viewer?.dance?.supported()&&['chest','rightArm','rightElbow','rightWrist'].every(k=>viewer.animationBones?.[k]?.bone), avatar_dance_style:viewer?.dance?.active?.style||null, ...(screenImage ? { screen_image: screenImage } : {}), ...(avatarImage ? { avatar_image: avatarImage } : {}), ...(cameraImage && companionCamera.enabled ? {camera_image:cameraImage} : {}) }),
+            body: JSON.stringify({ text, agent_task:currentSettings.conversation_mode==='teacher'?companionTaskSelection()||undefined:undefined, camera_expression:Date.now()-(window.sakuraCameraExpression?.at||0)<3000?window.sakuraCameraExpression.values:undefined,shared_context:window.sakuraSharedContext||[], game_name:gameActive?detectedGameName:null, attachments:attachedIds, ai_vtuber:vtuberEnabled, screen_frames: screenFrames, room_context:roomState, screen_source:roomImage?'virtual_room':undefined, defer_audio: true, avatar_room:!trackingOnly?viewer?.companionRoom?.capabilities():undefined, avatar_can_dance:!!viewer?.dance?.supported(), avatar_can_greet:!!viewer?.dance?.supported()&&['chest','rightArm','rightElbow','rightWrist'].every(k=>viewer.animationBones?.[k]?.bone), avatar_can_chest_tap:!!viewer?.dance?.supported()&&['chest','rightArm','rightElbow','rightWrist'].every(k=>viewer.animationBones?.[k]?.bone), avatar_dance_style:viewer?.dance?.active?.style||null, ...(screenImage ? { screen_image: screenImage } : {}), ...(avatarImage ? { avatar_image: avatarImage } : {}), ...(cameraImage && companionCamera.enabled ? {camera_image:cameraImage} : {}) }),
         });
         const data = await res.json();
         if(generation!==chatReplyGeneration)return;
@@ -2587,7 +2766,7 @@ async function handleSendMessage() {
                 addMessage(data.reply, 'sakura', data);
                 if (generation === chatReplyGeneration) {
                     removeTypingIndicator();
-                    viewer?.setEmotionFromText(data.reply);
+                    viewer?.setEmotionFromText(data.reply,data.emotion);
                     if(viewer?.areAiExpressionsAutomatic?.())viewer.reactionExpressions?.begin(data.reply,data.emotion);
                     if (!lipSync?.isPlaying) viewer?.setActivity('idle');
                     if (chatPanel.classList.contains('minimized')) showSpeechBubble(data.reply);
@@ -2621,11 +2800,12 @@ async function handleSendMessage() {
                 const gestureReady=Promise.resolve().then(()=>viewer?.dance?.prepare?.(data.avatar_motion)).catch(error=>console.warn('Speech gesture unavailable',error));
                 if(generation!==chatReplyGeneration)return;
                 const prepared=await voiceReady;if(prepared.error)throw prepared.error;
+                lastSpokenChatReply = String(data.speech_reply ?? data.reply ?? '');
                 await speakPhrases(data.speech_reply ?? data.reply, async text => {
                     const response = await fetch('/api/tts/speak', {
                         signal: controller.signal,
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text }),
+                        body: JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender)),
                     });
                     const speech = await response.json();
                     if (!response.ok) throw new Error(speech.error || 'Speech is unavailable.');
@@ -2633,10 +2813,13 @@ async function handleSendMessage() {
                         if (speech.voice_notice && !speechFallbackShown) addMessage(`ℹ️ ${speech.voice_notice}`, 'sakura');
                         speechFallbackShown = !!speech.voice_notice;
                     }
-                    return speech.audio;
-                }, async (audio, first) => {
-                    if (audio) await lipSync.playWithLipSync(audio, first ? ()=>{presentReply();void gestureReady.then(()=>{if(generation===chatReplyGeneration&&lipSync?.isPlaying)startSpeechGesture();});} : undefined);
+                    return {audio:speech.audio,performance:speech.performance};
+                }, async (result, first) => {
+                    const audio=result.audio;
+                    const start=()=>{if(generation!==chatReplyGeneration)return;applySentencePerformance(result.performance,{preserveMotion:!!data.avatar_motion});if(first){presentReply();void gestureReady.then(()=>{if(generation===chatReplyGeneration&&lipSync?.isPlaying)startSpeechGesture();});}};
+                    if (audio) await lipSync.playWithLipSync(audio,start);
                     else if (first){presentReply();startSpeechGesture();}
+                    if(generation===chatReplyGeneration)await performancePause(result.performance?.pause,controller.signal);
                 }, () => generation === chatReplyGeneration);
             } catch (err) {
                 if (generation !== chatReplyGeneration) return;
@@ -2656,7 +2839,7 @@ async function handleSendMessage() {
         removeTypingIndicator();
         if (generation === chatReplyGeneration && err.name !== 'AbortError') addMessage(`⚠️ ${err.message || 'Could not connect to the backend server.'}`, 'sakura');
     } finally {
-        if (generation === chatReplyGeneration){chatBusy = false;window.dispatchEvent(new CustomEvent('sakura-task-progress',{detail:{active:false}}));speechInputUsed=false;speechInterrupt.stop();await nativeWake.pause(companionSleeping);}
+        if (generation === chatReplyGeneration){chatBusy = false;window.dispatchEvent(new CustomEvent('sakura-task-progress',{detail:{active:false}}));speechInputUsed=false;speechInterrupt.stop();if(temporaryFollowupMic&&continuousMic.conversationActive)keepInterruptFollowupOpen();continuousMic.resumeCapture();await nativeWake.pause(companionSleeping);}
         if (generation === chatReplyGeneration) lastDirectReplyAt = Date.now();
         if (generation === chatReplyGeneration && !lipSync?.isPlaying) viewer?.setActivity('idle');
         if (generation === chatReplyGeneration) viewer?.reactionExpressions?.stop();
@@ -2685,7 +2868,7 @@ async function narrateWorkflow(id) {
             if(pending.length&&!chatBusy&&!reactionBusy&&!lipSync?.isPlaying&&!trackingOnly&&!vtuberEnabled){
                 const generation=chatReplyGeneration,line=pending.shift();
                 await speakPhrases(line,async text=>{
-                    const response=await fetch('/api/tts/speak',{signal:controller.signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+                    const response=await fetch('/api/tts/speak',{signal:controller.signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender))});
                     if(!response.ok)return null;return (await response.json()).audio;
                 },async audio=>{if(audio&&generation===chatReplyGeneration&&!chatBusy)await lipSync.playWithLipSync(audio);},()=>!controller.signal.aborted&&generation===chatReplyGeneration&&!chatBusy).catch(()=>{});
             }
@@ -2695,10 +2878,16 @@ async function narrateWorkflow(id) {
     }finally{workflowWatchers.delete(id);}
 }
 
+const gameVramGuard=installGameVramGuard(()=>currentSettings,()=>viewer?.renderer);
+
 async function setGameLocalModel(active) {
     if(currentSettings?.llm_provider!=='ollama')return;
     const response=await fetch('/api/game-mode/model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({active})});
     const data=await response.json();if(!response.ok)throw Error(data.error||'Could not switch game model.');
+    gameCloudFallbackActive=!!data.cloud_fallback;
+    setGameLocalModel.paused=!!data.local_ai_paused;
+    setGameLocalModel.pauseReason=data.local_ai_paused||'';
+    if(data.local_ai_paused)listeningStatus.textContent=data.local_ai_paused;
     return data;
 }
 
@@ -2739,6 +2928,7 @@ async function updateGameVramFallback(game) {
 }
 
 async function leaveGameMode() {
+    gameVramGuard.reset();
     const wasActive = gameActive;
     if(!wasActive)return;
     gameActive = false;
@@ -2761,12 +2951,13 @@ async function leaveGameMode() {
 }
 
 async function checkGameMode() {
-    if (trackingOnly || viewer?._displayLoading || viewer?._modelSwitchQueue) return;
-    if (speechRecognitionBusy > 0) return;
-    if (!autoGameEnabled || autoGameBusy || !window.pywebview?.api?.game_status) return;
+    if (trackingOnly || !autoGameEnabled) {gameVramGuard.reset();return;}
+    if (autoGameBusy || !window.pywebview?.api?.game_status) return;
     autoGameBusy = true;
     try {
         const game = await window.pywebview.api.game_status();
+        await gameVramGuard.check(game);
+        if(viewer?._displayLoading||viewer?._modelSwitchQueue||speechRecognitionBusy>0)return;
         detectedGameName=game.detected?String(game.name||'').slice(0,100):'';
         if (!autoGameEnabled) return;
         gameForeground = !!game.foreground;
@@ -2778,10 +2969,16 @@ async function checkGameMode() {
         }
         lastGameSeen = Date.now();
         if (gameActive && !chatBusy && !reactionBusy && !lipSync?.isPlaying) {
-            try { await updateGameVramFallback(game); }
+            try {
+                if(setGameLocalModel.paused&&!gameCloudFallbackActive)await setGameLocalModel(true);
+                else await updateGameVramFallback(game);
+            }
             catch (error) { listeningStatus.textContent = `Game Mode VRAM fallback: ${error.message}`; }
         }
         if (!gameActive) {
+            // Check pressure before selecting a local model, including the
+            // first tick after startup. The server also performs its own check.
+            await updateGameVramFallback(game);
             await setGameLocalModel(true);
             gamePriorReactions=reactionsEnabled;
             gameResumeMic = continuousMic.enabled;
@@ -2789,6 +2986,7 @@ async function checkGameMode() {
             listeningStatus.textContent = `Game detected: ${game.name} · connecting your selected AI`;
         }
         if (gameReady || chatBusy || reactionBusy || lipSync?.isPlaying) return;
+        if(setGameLocalModel.paused&&!gameCloudFallbackActive){listeningStatus.textContent=setGameLocalModel.pauseReason;return;}
         if (!autoGameEnabled) return;
         if (!screenShare.enabled && window.sakuraCompanionScreenRequested!==false) { await screenShare.toggle(); gameStartedScreen = screenShare.enabled; }
         if (!screenShare.enabled) throw new Error('Screen access was not enabled.');
@@ -2801,7 +2999,7 @@ async function checkGameMode() {
         screenViewBtn.setAttribute('aria-pressed', 'true');
         if(!vtuberEnabled&&!continuousMic.enabled)await startDesktopListening(true);
         gameReady = true;
-        if (!gameCloudFallbackActive) listeningStatus.textContent = `Game detected: ${game.name} · ${currentSettings.llm_provider==='ollama'?currentSettings.ollama_model:currentSettings.llm_provider} · `+
+        if (!gameCloudFallbackActive) listeningStatus.textContent = `Game detected: ${game.name} · ${currentSettings.llm_provider==='ollama'?(currentSettings.game_ollama_model||'qwen3-vl:2b-instruct'):currentSettings.llm_provider} · `+
             (continuousMic.enabled||nativeWake.enabled()?(currentSettings.game_play_mode==='multiplayer'?'Multiplayer · say the wake phrase to address Sakura':'Single-player · microphone on'):'Microphone unavailable · click Listen and check microphone permission/device');
     } catch (error) { listeningStatus.textContent = `Game mode: ${error.message}`; }
     finally { autoGameBusy = false; }
@@ -2839,6 +3037,7 @@ async function pollVtuberChat() {
         if (!response.ok || !vtuberEnabled || session !== vtuberGeneration) return;
         document.getElementById('vtuber-status').textContent = data.status;
         vtuberQueue.push(...(data.messages || []));
+        viewer?.twitchEffects?.drop(data.messages);
         vtuberQueue = vtuberQueue.filter(item => Date.now() - item.timestamp < 90000).slice(-20);
         if (!document.getElementById('vtuber-chat-enabled').checked || chatBusy || reactionBusy || isRecording || lipSync?.isPlaying || Date.now() - lastMicActivity < 6000 || Date.now() - lastCoHostSpeech < 20000) return;
         const index = vtuberQueue.findIndex(item => /sakura|\?|？/i.test(item.text));
@@ -2859,7 +3058,7 @@ async function pollVtuberChat() {
             addMessage(`${message.author}: ${message.text}`, 'user');
             addMessage(result.reply, 'sakura');
             resumeMic = continuousMic.enabled;
-            if (resumeMic) continuousMic.stop();
+            if (resumeMic) continuousMic.pauseCapture();
             if(result.avatar_motion==='stop'){viewer?.dance?.stop();viewer?.companionRoom?.stop();}
             else if(['groove','step','wave','twist','disco','march'].includes(result.avatar_motion))viewer?.dance?.start(result.avatar_motion);
             if(result.performance_audio){
@@ -2868,7 +3067,7 @@ async function pollVtuberChat() {
                 return;
             }
             await speakPhrases(result.reply, async text => {
-                const audioResponse = await fetch('/api/tts/speak', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})});
+                const audioResponse = await fetch('/api/tts/speak', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender))});
                 const speech = await audioResponse.json();
                 if (!audioResponse.ok) throw new Error(speech.error);
                 return speech.audio;
@@ -2884,13 +3083,14 @@ async function pollVtuberChat() {
             reactionBusy = false;
             viewer?.reactionExpressions?.stop();
             hideSpeechBubble();
-            if (resumeMic) await startDesktopListening(true);
+            if (resumeMic) continuousMic.resumeCapture();
         }
     } catch (error) { document.getElementById('vtuber-status').textContent = error.message; }
     finally { vtuberPollBusy = false; }
 }
 
 async function reactToScreen(initialCheck = false) {
+    if(globalThis.sakuraVoiceEnrolmentActive)return;
     if(companionSleeping)return;
     if (trackingOnly || viewer?._displayLoading || viewer?._modelSwitchQueue) return;
     // Human input has priority even in multiplayer. Transcription may take
@@ -2938,14 +3138,14 @@ async function reactToScreen(initialCheck = false) {
         listeningStatus.textContent = 'Live screen connected · recent frames analyzed';
         addMessage(data.reply, 'sakura', data);
         resumeMic = continuousMic.enabled;
-        if (resumeMic) continuousMic.stop();
+        if (resumeMic) continuousMic.pauseCapture();
         if(['laugh','laugh_bend'].includes(data.game_result)){
             try{await playGameLaughter(data.game_result,viewer,lipSync,()=>generation===chatReplyGeneration&&screenShare.enabled&&(reactionsEnabled||vtuberScreens)&&!chatBusy&&!trackingOnly&&(!viewer?.vtuberTrackingMode||!!viewer?.companionTracking));}
             catch(error){viewer?.dance?.stop();console.warn('Recorded laughter unavailable:',error);}
         }
         await ensureKokoroReady();
         await speakPhrases(data.reply, async text => {
-            const res = await fetch('/api/tts/speak', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})});
+            const res = await fetch('/api/tts/speak', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender))});
             const speech = await res.json();
             if (!res.ok) throw new Error(speech.error || 'Speech unavailable.');
             return speech.audio;
@@ -2964,11 +3164,12 @@ async function reactToScreen(initialCheck = false) {
         if(expressionStarted)viewer?.reactionExpressions?.stop();
         lastCoHostSpeech = Date.now();
         hideSpeechBubble();
-        if (resumeMic) await startDesktopListening(true);
+        if (resumeMic) continuousMic.resumeCapture();
     }
 }
 
 async function reactToCamera() {
+    if(globalThis.sakuraVoiceEnrolmentActive)return;
     if(companionSleeping)return;
     const ready=()=>companionCamera.enabled&&document.getElementById('companion-camera-mode')?.value==='objects'&&!trackingOnly&&!vtuberEnabled&&!aiVtuberStarting&&
         document.getElementById('companion-camera-comments').checked&&!chatBusy&&!isRecording&&speechRecognitionBusy===0&&
@@ -2988,14 +3189,14 @@ async function reactToCamera() {
         addMessage(data.reply,'sakura');lastDirectReplyAt=Date.now();
         viewer?.setEmotionFromText(data.reply);
         if(viewer?.areAiExpressionsAutomatic?.())cameraExpressionStarted=!!viewer.reactionExpressions?.begin(data.reply,data.emotion);
-        resumeMic=continuousMic.enabled;if(resumeMic)continuousMic.stop();
+        resumeMic=continuousMic.enabled;if(resumeMic)continuousMic.pauseCapture();
         await ensureKokoroReady();
         await speakPhrases(data.reply,async text=>{
-            const res=await fetch('/api/tts/speak',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+            const res=await fetch('/api/tts/speak',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender))});
             const speech=await res.json();if(!res.ok)throw new Error(speech.error||'Speech unavailable.');return speech.audio;
         },async audio=>{if(audio)await lipSync.playWithLipSync(audio);},()=>companionCamera.enabled&&document.getElementById('companion-camera-comments').checked&&cameraGeneration===companionCamera.generation&&generation===chatReplyGeneration&&!controller.signal.aborted&&!trackingOnly&&!vtuberEnabled);
     }catch(error){if(error.name!=='AbortError'&&companionCamera.enabled)document.getElementById('companion-camera-status').textContent=error.message;}
-    finally{if(cameraExpressionStarted&&generation===chatReplyGeneration)viewer?.reactionExpressions?.stop();if(cameraReactionController===controller)cameraReactionController=null;reactionBusy=false;if(resumeMic&&!trackingOnly&&!vtuberEnabled)await startDesktopListening(true);}
+    finally{if(cameraExpressionStarted&&generation===chatReplyGeneration)viewer?.reactionExpressions?.stop();if(cameraReactionController===controller)cameraReactionController=null;reactionBusy=false;if(resumeMic&&!trackingOnly&&!vtuberEnabled)continuousMic.resumeCapture();}
 }
 
 function showSpeechBubble(text) {
@@ -3024,7 +3225,7 @@ async function handleToggleMic() {
         await nativeWake.pause(true);
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {...(selectedMicId ? {deviceId:{exact:selectedMicId}} : {}),autoGainControl:false},
+                audio: {...(selectedMicId ? {deviceId:{exact:selectedMicId}} : {}),echoCancellation:true,noiseSuppression:true,autoGainControl:false},
             });
             if(document.body.classList.contains('agent-mode')){stream.getTracks().forEach(t=>t.stop());return;}
             mediaRecorder = new MediaRecorder(stream);
@@ -3056,6 +3257,7 @@ function extractWakeCommand(raw, phrase) {
 }
 
 async function sendAudioForSTT(blob, options = {}) {
+    const capturedAt=Date.now();
     if(document.body.classList.contains('agent-mode'))return;
     if (trackingOnly || vtuberEnabled || aiVtuberStarting) return;
     const continuous = options.continuous === true;
@@ -3074,36 +3276,48 @@ async function sendAudioForSTT(blob, options = {}) {
         if (vtuberEnabled || aiVtuberStarting) return;
         // Discard STT that completed after the user stopped the recorder.
         if (continuous && (!continuousMic.enabled || continuousMic.generation !== captureGeneration)) return;
+        if(data.speaker_rejected){
+            const message=data.speaker_message||'Your voice was not recognised. Re-record your voice in Voice & speech → Recognised voices.';
+            listeningStatus.textContent=message;
+            if(!lastSpeakerRejectionAt||Date.now()-lastSpeakerRejectionAt>30000){lastSpeakerRejectionAt=Date.now();addMessage(message,'sakura');}
+            return;
+        }
         if (data.text?.trim()) {
             const raw = data.text.trim();
+            if(continuous&&speechEcho.matches(raw,capturedAt)&&extractWakeCommand(raw,currentSettings.wake_word||'hey sakura')===null){
+                listeningStatus.textContent='Speaker echo ignored · listening';return;
+            }
             if(companionSleeping){const wake=wakeCommand(raw,currentSettings.wake_word||'hey sakura');if(!wake.wake)return;wakeCompanion();if(wake.command){chatInput.value=wake.command;await handleSendMessage();}return;}
-            if(isSpeechInterrupt(raw,currentSettings.wake_word||'hey sakura')&&(chatBusy||lipSync?.isPlaying)){
+            const interruption=parseSpeechInterrupt(raw,currentSettings.wake_word||'hey sakura');
+            if(interruption&&(chatBusy||lipSync?.isPlaying)){
                 document.getElementById('interrupt-btn').click();
-                interruptFollowupUntil=Date.now()+15000;
+                await beginSpokenConversation();
+                if(interruption.followup){speechInputUsed=true;chatInput.value=interruption.followup;await handleSendMessage();return;}
                 listeningStatus.textContent='Paused. Ask your next question.';
                 return;
             }
             if(Date.now()<interruptFollowupUntil){
-                interruptFollowupUntil=0;clearTimeout(interruptFollowupTimer);
-                if(temporaryFollowupMic){temporaryFollowupMic=false;continuousMic.stop();}
+                if(!continuousMic.conversationActive)interruptFollowupUntil=0;
+                clearTimeout(interruptFollowupTimer);
                 speechInputUsed=true;chatInput.value=raw;await handleSendMessage();return;
             }
             speechInputUsed=!continuous;
             // Speaker playback can reach the microphone despite browser echo cancellation.
             // Automatic listening needs explicit address while media audio is active.
-            const mediaWake = continuous && !continuousMic.userRequested && (gameActive ? currentSettings.game_play_mode==='multiplayer' : screenAudio.playbackActive());
-            if ((continuous && currentSettings.wake_word_enabled && !continuousMic.userRequested) || mediaWake) {
+            const mediaWake = continuous && (gameActive ? currentSettings.game_play_mode==='multiplayer' : !continuousMic.userRequested&&screenAudio.playbackActive());
+            if ((continuous && currentSettings.wake_word_enabled && !continuousMic.userRequested) || mediaWake || (continuous&&extractWakeCommand(raw,currentSettings.wake_word||'hey sakura')!==null)) {
                 const query = extractWakeCommand(raw, currentSettings.wake_word || 'hey sakura');
                 if (query !== null) {
+                    await beginSpokenConversation();
                     if (!query) {
-                        wakeCommandDeadline = mediaWake ? 0 : Date.now() + 15000;
-                        listeningStatus.textContent = mediaWake ? 'Say the wake phrase and your command together while video audio is on' : 'Ready—say your command';
+                        wakeCommandDeadline = mediaWake&&!gameActive ? 0 : Date.now() + 15000;
+                        listeningStatus.textContent = 'Ready—say your question. You can keep talking after my reply.';
                         return;
                     }
                     wakeCommandDeadline = 0;
                     chatInput.value = query;
                     await handleSendMessage();
-                } else if (continuous && !mediaWake && Date.now() < wakeCommandDeadline) {
+                } else if (continuous && (!mediaWake||gameActive) && Date.now() < wakeCommandDeadline) {
                     wakeCommandDeadline = 0;
                     chatInput.value = raw;
                     await handleSendMessage();
@@ -3159,6 +3373,53 @@ function appendWithServerLinks(target, text) {
     if (!source) target.textContent = '';
 }
 
+// The download outlives the request that started it, so progress is polled while it runs.
+function installComfyInstaller(host, plan) {
+    const box = document.createElement('div');
+    const button = document.createElement('button');
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    box.append(button, status);
+    host.append(box);
+    let timer = null, phase = 'idle';
+    const running = () => ['downloading', 'unpacking'].includes(phase);
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    const draw = state => {
+        phase = state.phase;
+        const text = {
+            idle: 'Sakura can install the official ComfyUI portable here.',
+            downloading: 'Downloading ' + state.percent + '%.',
+            unpacking: 'Downloaded; unpacking it now.',
+            ready: 'ComfyUI is installed in ' + ((state.result || {}).path || plan.target) + '. Ask for the picture again.',
+            installed: 'ComfyUI is already on this PC. Ask for the picture again.',
+            refused: 'Sakura will not install it here: ' + state.error,
+            cancelled: state.error,
+            failed: 'It did not finish: ' + state.error
+        }[phase] || 'Installer says: ' + phase + '.';
+        status.textContent = text + (phase === 'failed' ? ' Ask again and it resumes from the bytes already down.' : '');
+        button.textContent = running() ? 'Stop the download' : 'Install ComfyUI (' + (plan.bytes / 1e9).toFixed(1) + ' GB)';
+        button.disabled = phase === 'unpacking' || ['ready', 'installed'].includes(phase);
+        if (running() && !timer) timer = setInterval(poll, 1000);
+        if (!running()) stop();
+    };
+    async function poll() {
+        try { draw((await (await fetch('/api/comfy/install')).json()).state); }
+        catch (error) { stop(); status.textContent = 'Lost touch with the installer: ' + error.message; }
+    }
+    button.onclick = async () => {
+        button.disabled = true;
+        try {
+            const response = await fetch(running() ? '/api/comfy/install/cancel' : '/api/comfy/install',
+                { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: running() ? undefined : JSON.stringify({ consent: true }) });
+            const data = await response.json();
+            if (!response.ok) throw Error(data.error || 'The installer refused.');
+            draw(data);
+        } catch (error) { status.textContent = error.message; button.disabled = false; }
+    };
+    poll();
+}
+
 function addMessage(text, sender, evidence = null) {
     if(sender==='sakura'&&evidence&&typeof text==='string'&&text.trim()!=='[QUIET]'){
         window.sakuraLatestReply=text;
@@ -3180,37 +3441,13 @@ function addMessage(text, sender, evidence = null) {
         };
         msg.appendChild(guide);
     }
-    if(sender==='sakura'&&evidence?.agent_task?.id){
-        const task=evidence.agent_task,card=document.createElement('section');
-        const stateText=document.createElement('p'),details=document.createElement('pre'),actions=document.createElement('div');
-        details.style.cssText='white-space:pre-wrap;max-height:220px;overflow:auto;font-size:12px';
-        card.append(stateText,details,actions);msg.append(card);
-        const endpoint='/api/companion/agent-tasks/'+encodeURIComponent(task.id);
-        let stopped=false;
-        const send=async(suffix,body)=>{
-            const response=await fetch(endpoint+suffix,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-            const result=await response.json();if(!response.ok)throw Error(result.error||'Task operation failed.');return result;
-        };
-        const button=(label,handler)=>{const b=document.createElement('button');b.type='button';b.textContent=label;
-            b.onclick=async()=>{for(const item of actions.children)item.disabled=true;try{await handler();}catch(error){stateText.textContent=error.message;for(const item of actions.children)item.disabled=false;}};actions.append(b);};
-        const refresh=async()=>{
-            if(stopped||!card.isConnected)return;
-            try{
-                const response=await fetch(endpoint),state=await response.json();if(!response.ok)throw Error(state.error||'Could not read task progress.');
-                stateText.textContent=state.error||('Task: '+(state.planning?'planning / running':state.run.status));
-                details.textContent=state.run.goal+'\nWorkspace: '+state.run.workspace+'\n'+(state.pending?state.pending.tool+'\n'+JSON.stringify(state.pending.arguments,null,2):state.run.summary||state.run.plan||'');
-                actions.replaceChildren();
-                if(state.pending&&!state.planning){
-                    for(const [label,approved] of [['Approve step',true],['Reject step',false]])button(label,async()=>{await send('/decide',{action:state.pending.id,approved});await refresh();});
-                }
-                if(task.schedule_minutes&&state.run.status==='completed')button('Approve repeat every '+task.schedule_minutes+' minutes',async()=>{
-                    const result=await send('/schedule',{approved:true});stopped=true;stateText.textContent='Scheduled every '+result.minutes+' minutes. Sakura must remain running.';actions.replaceChildren();
-                });
-                button('Open Agent mode',async()=>{document.getElementById('agent-mode-toggle')?.click();});
-                if(state.planning)setTimeout(refresh,1200);
-            }catch(error){stateText.textContent=error.message;}
-        };
-        setTimeout(refresh,0);
+    if(sender==='sakura'&&evidence?.agent_task?.id)installCompanionTaskCard(msg,evidence.agent_task);
+    if(sender==='sakura'&&Array.isArray(evidence?.agent_tasks))installCompanionTaskList(msg,evidence.agent_tasks);
+    if(sender==='sakura'&&evidence?.comfy_install)installComfyInstaller(msg,evidence.comfy_install);
+    if(sender==='sakura'&&evidence?.open_api_key){
+        openSettingsModal();
+        document.querySelector('#settings-modal .tab-btn[data-tab="ai"]')?.click();
+        setTimeout(()=>document.getElementById('gemini-api-key')?.focus(),180);
     }
     if(sender==='sakura'&&evidence?.command_approval){
         const actions=document.createElement('div');
@@ -3228,7 +3465,7 @@ function addMessage(text, sender, evidence = null) {
                     if(result.workflow?.id){
                         try{
                             await speakPhrases(line, async text=>{
-                                const speech=await fetch('/api/tts/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+                                const speech=await fetch('/api/tts/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender))});
                                 const audio=await speech.json();
                                 if(!speech.ok)throw new Error(audio.error||'Speech is unavailable.');
                                 return audio.audio;
@@ -3260,10 +3497,38 @@ function removeTypingIndicator() {
     document.getElementById('typing-indicator')?.remove();
 }
 
+let lastSwitchNoticeId = 0;
+let lastSpokenChatReply = '';
+
+function announceModelSwitch(data) {
+    // Spoken once per backend change: the status line is polled every five seconds and the
+    // notice outlives the switch, so the id is what stops “Switching to Qwen 4B” on a loop.
+    if (!data.switch_notice || data.switch_notice_id === lastSwitchNoticeId) return;
+    lastSwitchNoticeId = data.switch_notice_id;
+    listeningStatus.textContent = data.switch_notice;
+    // Mid-reply the answer already has Sakura's voice; talking over it would bury the one thing
+    // the user asked for. The status line still carries the notice while the model loads.
+    if (chatBusy) return;
+    // A spoken “switch to the local model” already says this exact sentence as its own reply, and a
+    // poll landing just after that reply would otherwise read the same words out a second time.
+    const notice = data.switch_notice.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    if (notice && lastSpokenChatReply.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').includes(notice)) return;
+    speakPhrases(data.switch_notice, async text => {
+        const speech = await fetch('/api/tts/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(avatarVoiceRequest(text, viewer?.avatarVoiceGender)) });
+        const audio = await speech.json();
+        if (!speech.ok) throw new Error(audio.error || 'Speech is unavailable.');
+        return audio.audio;
+    }, async audio => { if (audio) await lipSync.playWithLipSync(audio); }).catch(() => {});
+}
+
 async function checkStatus() {
     try {
         const res  = await fetch('/api/status');
         const data = await res.json();
+        announceModelSwitch(data);
+        setGameLocalModel.paused=!!data.local_ai_paused;setGameLocalModel.pauseReason=data.local_ai_paused||'';
+        if(data.local_ai_paused){statusDot.classList.add('offline');statusDot.title=data.local_ai_paused;listeningStatus.textContent=data.local_ai_paused;return;}
+        if(data.game_cloud_fallback_active)gameCloudFallbackActive=true;
         if (data.ok) {
             statusDot.classList.remove('offline');
             statusDot.title = `${data.provider === 'gemini' ? 'Gemini configured' : 'Ollama online'} (${data.model})`;
@@ -3279,8 +3544,9 @@ async function checkStatus() {
 
 function flashMsg(el, msg, durationMs = 3000) {
     if (!el) return;
+    clearTimeout(el._flashTimer);
     el.textContent = msg;
-    setTimeout(() => { if (el) el.textContent = ''; }, durationMs);
+    el._flashTimer=setTimeout(() => { if (el.textContent===msg) el.textContent = ''; }, durationMs);
 }
 
 function setupAvatarTracking() {
@@ -3410,6 +3676,9 @@ function setupAvatarTracking() {
         document.getElementById('tracking-fps').value = avatarTracking.frameRate;
         document.getElementById('tracking-hand-range-value').textContent = `${Math.round(trackingOptions.handRange*100)}%`;
         localStorage.setItem('sakura_tracking_options', JSON.stringify(trackingOptions));
+        if (selectedPmxPath) {
+            try { localStorage.setItem('sakura_tracking_profile:' + selectedPmxPath, JSON.stringify(trackingOptions)); } catch (_) {}
+        }
     };
     for (const [id,key] of Object.entries(trackingSliders)) {
         document.getElementById(id).addEventListener('input', e => {
@@ -3517,6 +3786,7 @@ function setupAvatarTracking() {
             if (!response.ok) throw new Error(data.error || 'Chat disconnected.');
             if (!reader.queue.length && reader.running == null) status.textContent=data.status;
             reader.enqueue(data.messages || []);
+            viewer?.twitchEffects?.drop(data.messages);
         } catch(error) { if (generation===reader.generation) status.textContent=error.message; }
         finally { readerPolling=false; }
     }, 2500);

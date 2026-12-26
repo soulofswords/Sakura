@@ -1,4 +1,4 @@
-"""Shared CPU Kokoro runtime. Speech stays local after the asset download."""
+"""Shared local Kokoro runtime. Speech stays local after the asset download."""
 import hashlib
 import os
 from pathlib import Path
@@ -8,6 +8,11 @@ import uuid
 from config import BASE_DIR
 
 ASSETS_DIR=BASE_DIR/'kokoro-assets'
+# Only use an explicitly provisioned local cache. ensure_assets still verifies both hashes.
+if os.name == 'nt' and (BASE_DIR/'use-ssd-cache.flag').is_file() and os.environ.get('LOCALAPPDATA'):
+    _ssd = Path(os.environ['LOCALAPPDATA'])/'SakuraFastCache'/'kokoro-assets'
+    if all((_ssd/name).is_file() for name in ('kokoro-v1.0.int8.onnx','voices-v1.0.bin')):
+        ASSETS_DIR = _ssd
 ASSETS={
     'kokoro-v1.0.int8.onnx':(92361271,'6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb'),
     'voices-v1.0.bin':(28214398,'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d'),
@@ -57,20 +62,111 @@ def ensure_assets():
         finally:temporary.unlink(missing_ok=True)
 
 
+def _voice_graph():
+    # Optional local cache derived from the same pinned int8 weights. The
+    # original model remains available if the cache is absent or damaged.
+    candidate = ASSETS_DIR/'kokoro-float-local.onnx'
+    try:
+        if (ASSETS_DIR != BASE_DIR/'kokoro-assets' and candidate.stat().st_size == 292511243
+                and _hash(candidate) == '4209ce2218949ed4643d439502b5e2394169e5d375577b35f1eb82d72c77e09d'):
+            return candidate
+    except OSError:
+        pass
+    return ASSETS_DIR/'kokoro-v1.0.int8.onnx'
+
+
+class _AcceleratedVoice:
+    """Start in parallel. CPU remains available while warming and after any failure."""
+    def __init__(self, cpu):
+        self.cpu = cpu
+        self.worker = None
+        threading.Thread(target=self._warm, daemon=True).start()
+
+    def _warm(self):
+        import atexit
+        import subprocess
+        import sys
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(__file__).with_name('kokoro_cuda_worker.py')), str(ASSETS_DIR.parent)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError:
+            return
+        atexit.register(proc.kill)
+        try:
+            self._exchange(proc, 'Hello!', voice='af_heart')
+            self.worker = proc
+        except Exception:
+            proc.kill()
+
+    @staticmethod
+    def _exchange(proc, text, **options):
+        import json
+        import struct
+        import numpy as np
+        watchdog = threading.Timer(20, proc.kill)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            proc.stdin.write(json.dumps(dict(text=text, **options)).encode('ascii') + b'\n')
+            proc.stdin.flush()
+            size, rate = struct.unpack('<II', proc.stdout.read(8))
+            if not 0 < size <= 96000000 or size % 4 or rate != 24000:
+                raise ValueError('Invalid audio frame')
+            audio = np.frombuffer(proc.stdout.read(size), dtype='<f4')
+            if audio.nbytes != size or not np.isfinite(audio).all() or not np.any(np.abs(audio) > 1e-5):
+                raise ValueError('Incomplete or silent audio')
+            return audio, rate
+        finally:
+            watchdog.cancel()
+
+    def create(self, text, **options):
+        # Calls after warmup are serialized by _synthesis_lock.
+        proc = self.worker
+        if proc is not None:
+            try:
+                return self._exchange(proc, text, **options)
+            except Exception:
+                self.worker = None
+                proc.kill()
+        return self.cpu.create(text, **options)
+
+
+
 def prepare():
     global _engine
     with _prepare_lock:
         if _engine is not None:return status()
         try:
             ensure_assets()
+            # Load the audio writer alongside the engine, before the first reply.
+            import soundfile
             _set('loading','Loading local Kokoro voices…',100)
             import onnxruntime as ort
             from kokoro_onnx import Kokoro
             options=ort.SessionOptions()
-            options.intra_op_num_threads=max(1,min(4,(os.cpu_count() or 4)//4))
+            # Keep spare logical cores for the player and local chat. Avoid busy
+            # waiting between short inference kernels on the provisioned desktop.
+            cpus = os.cpu_count() or 4
+            if ASSETS_DIR != BASE_DIR/'kokoro-assets':
+                options.intra_op_num_threads=max(1,min(6,cpus//2))
+                options.add_session_config_entry('session.intra_op.allow_spinning','0')
+            else:
+                options.intra_op_num_threads=max(1,min(4,cpus//4))
             options.inter_op_num_threads=1
-            session=ort.InferenceSession(str(ASSETS_DIR/'kokoro-v1.0.int8.onnx'),sess_options=options,providers=['CPUExecutionProvider'])
-            _engine=Kokoro.from_session(session,str(ASSETS_DIR/'voices-v1.0.bin'))
+            graph = _voice_graph()
+            try:
+                session=ort.InferenceSession(str(graph),sess_options=options,providers=['CPUExecutionProvider'])
+            except Exception:
+                if graph.name == 'kokoro-v1.0.int8.onnx':
+                    raise
+                session=ort.InferenceSession(str(ASSETS_DIR/'kokoro-v1.0.int8.onnx'),sess_options=options,providers=['CPUExecutionProvider'])
+            engine=Kokoro.from_session(session,str(ASSETS_DIR/'voices-v1.0.bin'))
+            if (graph.name == 'kokoro-float-local.onnx'
+                    and (ASSETS_DIR.parent/'voice-cuda'/'cudnn-path.txt').is_file()):
+                engine = _AcceleratedVoice(engine)
+            _engine = engine
             _set('ready','Local Kokoro is ready. Speech works offline.',100)
         except Exception as exc:
             _engine=None

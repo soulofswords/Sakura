@@ -6,23 +6,31 @@ export function splitSpeech(text) {
     // Keep the opening small so local TTS can start before the entire reply
     // finishes rendering. Prefer sentence boundaries over arbitrary cuts.
     if (normalized.length <= 48) return [normalized];
-    const sentences = normalized.split(/(?<=[.!?।])\s+/u).filter(Boolean);
+    const sentences = normalized.split(/(?<=[.!?।…])\s+/u).filter(Boolean);
     const chunks = [];
     for (const sentence of sentences) {
-        let part = '';
-        for (const word of sentence.split(/\s+/u)) {
-            if (part && part.length + word.length + 1 > (chunks.length === 0 ? 48 : 72)) {
-                chunks.push(part);
-                part = '';
+        // Keep a short complete thought together so Hindi/Hinglish intonation
+        // does not restart halfway through it. Long thoughts still stream.
+        if(sentence.length<=72){chunks.push(sentence);continue;}
+        const words=sentence.split(/\s+/u);
+        while(words.length){
+            const limit=chunks.length===0?48:72;
+            let count=0,size=0,clause=0;
+            while(count<words.length){
+                const next=size+(count?1:0)+words[count].length;
+                if(count&&next>limit)break;
+                size=next;count++;
+                if(size>=limit*.45&&/[,;:—–]$/u.test(words[count-1]))clause=count;
             }
-            part += (part ? ' ' : '') + word;
+            // Prefer a real pause to an arbitrary mid-clause word boundary.
+            if(count<words.length&&clause)count=clause;
+            chunks.push(words.splice(0,count).join(' '));
         }
-        if (part) chunks.push(part);
     }
     const phrases = [];
     for (const chunk of chunks) {
         const last = phrases.length - 1;
-        if (last > 0 && phrases[last].length < 36 && phrases[last].length + chunk.length + 1 <= 72) phrases[last] += ' ' + chunk;
+        if (last > 0 && phrases[last].length < 36 && !/[,;:—–]$/u.test(phrases[last]) && phrases[last].length + chunk.length + 1 <= 72) phrases[last] += ' ' + chunk;
         else phrases.push(chunk);
     }
     return phrases;
@@ -47,6 +55,6 @@ export async function speakPhrases(text, generate, play, isCurrent) {
         // Kokoro serializes inference to avoid CPU contention with tracking.
         // Give the first phrase priority, then synthesize one ahead as it plays.
         prepare(index + 1);
-        await play(result.audio, index === 0);
+        await play(result.audio, index === 0, chunks[index]);
     }
 }

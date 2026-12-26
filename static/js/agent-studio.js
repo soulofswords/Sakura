@@ -43,7 +43,7 @@ window.installAgentStudio=({newTask=()=>{},api,perform}={})=>{
   if(!modeInitialised&&$('auto-plan')){modeInitialised=true;$('auto-plan').checked=mode==='full';}
   for(const item of menu.querySelectorAll('[data-approval-mode]'))item.setAttribute('aria-checked',String(item.dataset.approvalMode===mode));showRunMode();}
  for(const mode of ['ask','balanced','full']){const b=document.createElement('button');b.type='button';b.dataset.approvalMode=mode;b.setAttribute('role','menuitemradio');b.innerHTML='<span></span><small></small>';b.firstElementChild.textContent=policyLabels[mode];b.lastElementChild.textContent=policyNotes[mode];b.onclick=()=>{if(!api||policyBusy)return;modeInitialised=true;++policyRevision;policyControlsBusy(true);void perform(async()=>{try{const result=await api('approval-policy',{mode});policyState(result);menu.open=false;}finally{policyControlsBusy(false);}});};menu.lastElementChild.append(b);}
- const scope=document.createElement('small');scope.textContent='This app session only. Run mode sets both auto-continue and this policy; choosing a level here leaves auto-continue as it is. Existing workspace checks remain active.';menu.lastElementChild.append(scope);
+ const scope=document.createElement('small');scope.textContent='Remembered across restarts until you change it or clear task history. Run mode sets both auto-continue and this policy; choosing a level here leaves auto-continue as it is. Existing workspace checks remain active.';menu.lastElementChild.append(scope);
  // The model that plans this task is chosen where the task is started, not two drawers away.
  const planner=$('planner-provider')?.closest('label');if(planner)actions.prepend(planner);
  actions.prepend(menu);

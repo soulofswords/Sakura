@@ -22,7 +22,7 @@ export class ModelBones {
         const update=()=>globalThis.window?.dispatchEvent(new CustomEvent('sakura-bone-repair-save'));
         return this.viewer.repairStore.saveManual(this.key,manual).then(()=>{this.saveStatus='Bone choices saved for future launches.';update();},error=>{this.saveStatus='Bone choices could not be saved: '+error.message;update();});
     }
-    apply(){for(const entry of this.entries)if(this.disabled.has(entry.id)){entry.bone.position.copy(entry.position);entry.bone.quaternion.copy(entry.quaternion);entry.bone.scale.copy(entry.scale);entry.bone.updateMatrix();}if(this.disabled.size)this.viewer.model?.updateMatrixWorld(true);}
+    apply(){if(!this.disabled.size)return;for(const entry of this.entries)if(this.disabled.has(entry.id)){entry.bone.position.copy(entry.position);entry.bone.quaternion.copy(entry.quaternion);entry.bone.scale.copy(entry.scale);entry.bone.updateMatrix();}if(this.disabled.size)this.viewer.model?.updateMatrixWorld(true);}
     pick(x,y){
         const rect=this.viewer.renderer.domElement.getBoundingClientRect(),point=new THREE.Vector3();let selected=null,distance=24;
         this.viewer.model?.updateMatrixWorld(true);

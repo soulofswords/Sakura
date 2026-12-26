@@ -40,12 +40,14 @@ def state_lock(path,timeout=5):
         handle.close()
 
 
-def atomic_text(path,text):
+def atomic_text(path,text,*,durable=True):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     descriptor,temp=tempfile.mkstemp(prefix='.'+path.name+'-',suffix='.tmp',dir=path.parent)
     try:
         with os.fdopen(descriptor,'w',encoding='utf-8',newline='\n') as handle:
-            handle.write(text);handle.flush();os.fsync(handle.fileno())
+            handle.write(text)
+            if durable:
+                handle.flush();os.fsync(handle.fileno())
         os.replace(temp,path)
     finally:
         if os.path.exists(temp):os.unlink(temp)

@@ -69,6 +69,10 @@ def library_url(value, *, allow_loopback=False):
     return value
 
 
+class GuestUnavailable(ValueError):
+    """The official catalogue still requires a session."""
+
+
 class ModelLibrary:
     def __init__(self, root, configuration, transport=requests, *, allow_loopback=False):
         self.root = Path(root)
@@ -80,13 +84,16 @@ class ModelLibrary:
         config = self.configuration()
         endpoint = library_url(config.get('url'), allow_loopback=self.allow_loopback)
         token = str(config.get('token') or '')
-        if not token:
+        if not token and endpoint != LIBRARY_URL:
             raise ValueError('Connect to the Sakura library with your access code first.')
-        headers = {'Authorization': 'Bearer ' + token}
+        headers = {'Authorization': 'Bearer ' + token} if token else {}
         if endpoint == LIBRARY_URL:
             headers['apikey'] = SUPABASE_PUBLISHABLE_KEY
         response = self.transport.get(endpoint + path, headers=headers,
                                       timeout=(8, 120), stream=True, allow_redirects=False)
+        if not token and response.status_code in (401, 403):
+            response.close()
+            raise GuestUnavailable('Guest access is not yet enabled on the library server.')
         if response.status_code != 200:
             response.close()
             if response.status_code in (401, 403):
@@ -264,16 +271,8 @@ def router(root, local_check):
             raise AccountError('The library service returned an incomplete session, so Sakura could not keep you signed in. Check the library address with its owner.')
         return data
 
-    def configuration():
-        with session_lock:
-            config = secret_get('model-library')
-            if config.get('refresh_token') and config.get('expires_at', 0) < time.time() + 30:
-                data = auth_call(library_url(config['url']), 'refresh', {'refresh_token': config['refresh_token']})
-                config.update(token=data['access_token'], refresh_token=data['refresh_token'], expires_at=time.time() + int(data['expires_in']))
-                secret_set('model-library', config)
-            return config
-
-    client = ModelLibrary(root, configuration)
+    # Published assets are public. Never attach a saved account to a library read.
+    client = ModelLibrary(root, lambda: {'url': LIBRARY_URL})
 
     @routes.post('/account/{action}')
     async def account(action: str, request: Request):
@@ -332,7 +331,7 @@ def router(root, local_check):
         if not local_check(request):
             return JSONResponse({'error': 'Use Sakura on this computer.'}, 403)
         config = secret_get('model-library')
-        return {'configured': bool(config.get('url') and config.get('token')),
+        return {'configured': True, 'public': True,
                 'url': config.get('url') or os.environ.get('SAKURA_MODEL_LIBRARY_URL') or LIBRARY_URL,
                 # Access codes only work against a library the owner hosts; the panel needs to know
                 # which address is the Sakura cloud so it stops offering a code there.
@@ -364,8 +363,10 @@ def router(root, local_check):
             return JSONResponse({'error': 'Use Sakura on this computer.'}, 403)
         try:
             return await run_in_threadpool(client.catalogue)
+        except GuestUnavailable as error:
+            return JSONResponse({'error': str(error)}, 403)
         except (ValueError, requests.RequestException):
-            return JSONResponse({'error': 'Cannot read the library. Check your connection and access code.'}, 400)
+            return JSONResponse({'error': 'Cannot read the library. Check your connection and retry.'}, 400)
 
     @routes.post('/models/{identifier}/install')
     async def install(identifier: str, request: Request):

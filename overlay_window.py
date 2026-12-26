@@ -33,6 +33,7 @@ _user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.L
                                     wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
 _user32.DestroyWindow.argtypes = [wintypes.HWND]
 _user32.RegisterClassW.argtypes = [ctypes.c_void_p]
+_user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR,wintypes.HINSTANCE]
 _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
 _gdi32.CreateCompatibleDC.restype = wintypes.HDC
 _gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
@@ -90,6 +91,10 @@ OUTLINE = (40, 40, 45, 65)
 FONTS = ("segoeuib.ttf", "segoeui.ttf", "arialbd.ttf", "arial.ttf")
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=32)
 def _font(size):
     for name in FONTS:
         path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", name)
@@ -111,6 +116,19 @@ def _wrap(draw, text, font, width):
         words = paragraph.split()
         if not words:
             continue
+        pieces = []
+        for word in words:
+            if draw.textlength(word, font=font) <= width:
+                pieces.append(word)
+                continue
+            piece = ""
+            for char in word:
+                if piece and draw.textlength(piece+char,font=font)>width:
+                    pieces.append(piece)
+                    piece = ""
+                piece += char
+            pieces.append(piece)
+        words = pieces
         current = words[0]
         for word in words[1:]:
             candidate = current + " " + word
@@ -132,7 +150,8 @@ def _fit(draw, text, width, height):
         line_height = int(size * 1.16)
         widest = max([draw.textlength(line, font=font) for line in lines] or [0])
         best = (font, lines, line_height, widest)
-        if len(lines) * line_height <= max(height - 8, line_height) and widest <= width - 10:
+        split_word = any(draw.textlength(word, font=font)>width-10 for word in text.split())
+        if not split_word and len(lines) * line_height <= max(height - 8, line_height) and widest <= width - 10:
             return best
     return best
 
@@ -152,6 +171,32 @@ def _plate(image, x, y, width, height, lines, font):
     image.alpha_composite(layer, (max(0, x), max(0, y)))
 
 
+def _in_place(image, draw, row):
+    x,y,w,h = map(int,row['box'])
+    if w<=0 or h<=0:return
+    bubble=row.get('bubble')
+    pad=0 if bubble else 3
+    left,top=max(0,x-pad),max(0,y-pad)
+    right,bottom=min(image.width,x+w+pad),min(image.height,y+h+pad)
+    if right<=left or bottom<=top:return
+    w,h=right-left,bottom-top
+    text=' '.join(row['english'].split())
+    dark=row.get('dark',False)
+    bg,fg=(INK,PLATE) if dark else ((255,255,255,255),INK)
+    font,lines,step,_=_fit(draw,text,w,h)
+    # Short caption boxes sometimes need a second line. Expand around their centre.
+    if step*len(lines)+5>h:
+        w=min(image.width,max(w,int((len(text)*72)**.5*1.7)))
+        font,lines,step,_=_fit(draw,text,w,h)
+        h=min(image.height,max(h,step*len(lines)+6))
+        left=max(0,min(image.width-w,x+(int(row['box'][2])-w)//2))
+        top=max(0,min(image.height-h,y+(int(row['box'][3])-h)//2))
+    draw.rounded_rectangle((left,top,left+w-1,top+h-1),radius=3,fill=bg)
+    for i,line in enumerate(lines):
+        draw.text((left+w/2,top+h/2+(i-(len(lines)-1)/2)*step),line,
+                  anchor="mm",font=font,fill=fg)
+
+
 def render(rows, width, height):
     """The overlay pixels for one frame: a plate per translated line, or a strip when boxes are missing."""
     image = Image.new("RGBA", (max(1, width), max(1, height)), (0, 0, 0, 0))
@@ -159,6 +204,9 @@ def render(rows, width, height):
     boxed = [row for row in rows if row.get("box") and str(row.get("english") or "").strip()]
     loose = [row for row in rows if not row.get("box") and str(row.get("english") or "").strip()]
     for row in boxed:
+        if 'bubble' in row:
+            _in_place(image,draw,row)
+            continue
         x, y, w, h = [int(value) for value in row["box"]]
         w, h = max(w, 40), max(h, 18)
         text = str(row["english"]).strip()
@@ -207,17 +255,19 @@ class OverlayWindow:
 
     def _create(self):
         hinstance = _kernel32.GetModuleHandleW(None)
-        name = f"SakuraReaderOverlay{os.getpid()}"
+        name = self._class_name = f"SakuraReaderOverlay{os.getpid()}_{id(self)}"
         klass = _WNDCLASSW()
         klass.lpfnWndProc = ctypes.cast(self._proc, ctypes.c_void_p)
         klass.hInstance = hinstance
         klass.lpszClassName = name
-        _user32.RegisterClassW(ctypes.byref(klass))
+        if not _user32.RegisterClassW(ctypes.byref(klass)):
+            raise ctypes.WinError(ctypes.get_last_error())
         style = WS_POPUP
         ex = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
         self.hwnd = _user32.CreateWindowExW(ex, name, "Sakura reader overlay", style,
                                            0, 0, 10, 10, None, None, hinstance, None)
         if not self.hwnd:
+            _user32.UnregisterClassW(name,hinstance)
             raise OSError("Could not create the translation overlay window.")
         if not os.environ.get("SAKURA_OVERLAY_CAPTURABLE"):
             # Keep the overlay out of screenshots and recordings; it must never read its own output.
@@ -256,8 +306,12 @@ class OverlayWindow:
                                          ctypes.byref(blend), ULW_ALPHA)
         if ok:
             self.painted += 1
+            if self.rows and os.getenv("SAKURA_READER_METRICS"):
+                from live_reader import _metrics
+                _metrics("painted",self.painted,image.getbbox())
         else:
             self.last_error = ctypes.get_last_error()
+            self.error = "Could not draw translations (Windows error %s)." % self.last_error
         _gdi32.SelectObject(wintypes.HDC(memory), previous)
         _gdi32.DeleteObject(wintypes.HGDIOBJ(bitmap))
         _gdi32.DeleteDC(wintypes.HDC(memory))
@@ -297,6 +351,7 @@ class OverlayWindow:
         if self.hwnd:
             _user32.DestroyWindow(wintypes.HWND(self.hwnd))
             self.hwnd = 0
+            _user32.UnregisterClassW(self._class_name,_kernel32.GetModuleHandleW(None))
 
     def _step(self):
         time.sleep(0.033)
@@ -319,7 +374,7 @@ class OverlayWindow:
             return
         if width < 32 or height < 32:
             return
-        image = render(rows, width, height)
+        image = render(rows if self.size == (width,height) else [], width, height)
         self._paint(image, x, y)
         self._last_geometry = geometry
         if not self._visible:
