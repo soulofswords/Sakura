@@ -16,10 +16,14 @@ def package_path(root, relative):
     if path.anchor or '..' in path.parts or ':' in str(relative):
         raise ValueError('Texture references must stay inside this model package.')
     target = root / path
-    for part in (target, *target.parents):
-        if not part.is_relative_to(root):
+    part = root
+    for component in ('.', *path.parts):
+        part = part / component
+        try:
+            attributes = getattr(part.lstat(), 'st_file_attributes', 0)
+        except FileNotFoundError:
             break
-        if part.is_symlink() or (part.exists() and getattr(part.stat(), 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT):
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT or part.is_symlink():
             raise ValueError('Texture references cannot cross symbolic links or junctions.')
     return target
 
@@ -71,18 +75,28 @@ class PackageTextures:
         if name in self.recovered:
             return self.recovered[name]
         if self.inventory is None:
-            self.inventory = {}
-            for count, file in enumerate(self.root.rglob('*')):
-                if count >= 10000:
-                    raise ValueError('Model folder exceeds the 10,000-entry automatic repair limit.')
-                if file.is_symlink() or '__MACOSX' in file.parts or file.name.startswith('._'):
-                    continue
-                if file.is_file() and file.suffix.lower() in TEXTURE_EXTENSIONS:
+            # Never descend into junctions. Publish only a complete index so
+            # hitting the limit cannot turn an ambiguous match into a repair.
+            inventory = {}
+            pending = [self.root]
+            count = 0
+            while pending:
+                folder = pending.pop()
+                for file in folder.iterdir():
+                    count += 1
+                    if count > 10000:
+                        raise ValueError('Model folder exceeds the 10,000-entry automatic repair limit.')
+                    if file.name == '__MACOSX' or file.name.startswith('._'):
+                        continue
                     try:
                         package_path(self.root, file.relative_to(self.root))
                     except ValueError:
                         continue
-                    self.inventory.setdefault(file.name.casefold(), []).append(file)
+                    if file.is_dir():
+                        pending.append(file)
+                    elif file.suffix.lower() in TEXTURE_EXTENSIONS and file.is_file():
+                        inventory.setdefault(file.name.casefold(), []).append(file)
+            self.inventory = inventory
         matches = self.inventory.get(name, [])
         if len(matches) > 20:
             self.recovered[name] = None
