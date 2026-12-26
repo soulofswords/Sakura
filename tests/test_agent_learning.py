@@ -42,9 +42,14 @@ def test_runtime_completion_reuses_learning_in_next_plan(tmp_path):
  for tool,args in [('files.list',{'path':str(tmp_path)}),('files.read',{'path':'notes.txt'})]:
   action=runtime.propose(current['id'],tool,args)['steps'][-1]
   runtime.decide(action['id'],True)
- model=Mock();model._request_raw.return_value='{"done":true,"summary":"Reviewed the source document."}'
+ model=Mock()
+ model._request_raw.side_effect=[
+  '{"done":true,"summary":"Reviewed the source document."}',
+  '{"verified":true,"reason":"The file listing and read confirm the source."}']
  result=runtime.plan(current['id'],model)
  assert result['status']=='completed'
+ assert result['verification']=='verified'
+ model._request_raw.side_effect=None
  fresh=AgentRuntime(Connections(tmp_path/'connections.json'))
  next_run=fresh.new_run('Summarize another document',str(tmp_path))
  model._request_raw.return_value='{"tool":"files.write","arguments":{"path":"new.md","content":"Verified draft"},"reason":"Prepare new output."}'

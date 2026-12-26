@@ -2343,7 +2343,13 @@ async def update_app_settings(request: Request, payload: dict):
             incoming = bool(cloud_key and cloud_key.strip()) and provider in PROVIDERS and not payload.get('clear_cloud_key')
             if not saved and not incoming:
                 return JSONResponse({'error': 'Save an API key for any cloud provider to enable automatic fallback.'}, 400)
-        if llm and provider=='ollama' and any(field in payload for field in ('llm_provider', 'ollama_model', 'ollama_models_folder', 'ollama_context', 'gemini_fallback_enabled', 'local_timeout')):
+        # The Companion chooser saves settings before Unity sends its mode
+        # change. set_tracking_mode(False) configures the saved model once the
+        # tracking-only guard has been released. Never lift that guard here.
+        resume_local = (EDITION != 'vtuber' and getattr(app.state, 'tracking_only', False)
+                        and payload.get('vtuber_tracking_only') is False
+                        and payload.get('llm_provider') == 'ollama')
+        if llm and provider=='ollama' and not resume_local and any(field in payload for field in ('llm_provider', 'ollama_model', 'ollama_models_folder', 'ollama_context', 'gemini_fallback_enabled', 'local_timeout')):
             if combined['ollama_model'] != getattr(llm, 'model', ''):
                 # Naming it first is the point: this call can block while Ollama starts and the
                 # previous model releases the card, so the user would otherwise just see a freeze.

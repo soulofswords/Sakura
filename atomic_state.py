@@ -10,8 +10,8 @@ from pathlib import Path
 def state_lock(path,timeout=5):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     handle=path.with_suffix(path.suffix+'.lock').open('a+b')
-    handle.seek(0,2)
-    if handle.tell()==0:handle.write(b'0');handle.flush()
+    # Windows can lock a byte beyond EOF. Writing a marker before locking
+    # races with the first owner and can fail with PermissionError.
     deadline=time.monotonic()+timeout;locked=False
     try:
         while True:

@@ -566,7 +566,7 @@ class LLM:
             self.provider = 'ollama'
 
     def warmup(self):
-        """Preload the local model without generating a reply or changing memory."""
+        """Prime the local model with one discarded token and no conversation data."""
         with self._provider_lock:
             provider, base_url, model, context = self.provider, self.base_url, self.model, self.context_length
         if model.startswith('sakura-native:'):return
@@ -580,8 +580,11 @@ class LLM:
         if getattr(self, 'tracking_only', False) or getattr(self,'game_resource_hold',''):return
         try:
             response = requests.post(f'{base_url}/api/generate',
+                          # Touch the inference path too. A load-only request
+                          # can leave the first real prompt paying for GPU setup.
                           json={'model': model, 'stream': False, 'keep_alive': '15m',
-                                'options': {'num_ctx': context}},
+                                'prompt': 'Hi', 'raw': True,
+                                'options': {'num_ctx': context, 'num_predict': 1}},
                           timeout=(3, 60))
             if response.status_code == 404:
                 # Preloading still has to fail quietly, but not silently: a
@@ -1048,6 +1051,17 @@ class LLM:
             request_payload['format'] = 'json'
         request_payload['messages'] = self._fit_local_messages(messages,
             request_payload['options']['num_ctx'], request_payload['options']['num_predict'], planning)
+        # Older Qwen3 templates open a reasoning block even with think=False.
+        # Constrain ordinary spoken replies, never tool plans, JSON tasks or images.
+        spoken_answer = (
+            not (planning or summarizing or structured or has_images or getattr(self, 'agent_surface', False))
+            and not hasattr(self, '_companion_role_tokens') and 'format' not in request_payload
+            and re.fullmatch(r'(?:library/)?qwen3(?::[^/]+)?', request_payload['model'], re.I)
+        )
+        if spoken_answer:
+            request_payload['format'] = {'type':'object', 'properties':{
+                'answer':{'type':'string', 'description':'Only the direct spoken answer, without analysis.'}},
+                'required':['answer'], 'additionalProperties':False}
         try:
             chat_url = f"{base_url}/api/chat"
             chat_timeout = (3, getattr(self, '_companion_role_timeout', timeout if fallback else 120))
@@ -1119,6 +1133,11 @@ class LLM:
             from agent_usage import record_usage
             record_usage('ollama',request_payload['model'],messages,result)
             reply = result["message"]["content"]
+            if spoken_answer:
+                envelope = json.loads(reply)
+                reply = envelope.get('answer') if isinstance(envelope, dict) else None
+                if not isinstance(reply, str) or not reply.strip():
+                    raise ValueError("Local model returned no spoken answer")
             if result.get('done_reason') == 'length' and not summarizing and not planning:
                 print('  Local reply reached its output limit; finishing complete spoken sentences.')
                 reply=self._finish_limited_reply(reply)
@@ -1256,6 +1275,10 @@ class LLM:
     def _unhelpful_reply(self, reply, question):
         from factual_grounding import unsupported_tool_claim
         if self._incomplete_reply(reply):return True
+        # Route leaked formatting instructions through the existing single retry.
+        for phrase in ('one tag per sentence', 'no strength numbers', 'every spoken line starts with'):
+            if phrase in reply.casefold() and phrase not in question.casefold():
+                return True
         if unsupported_tool_claim(reply, question):return True
         if (re.search(r'\b(?:calendar|schedule|agenda|plan(?:s)? for (?:today|tomorrow)|meeting|appointment)\b',question,re.I)
                 and re.search(r'\b(?:just vibe|vibe together|see where (?:it|this) takes us)\b',reply,re.I)):
