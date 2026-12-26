@@ -419,7 +419,7 @@ class CompanionIntegrationTests(unittest.TestCase):
 
 
 class NearDuplicateMergeTests(unittest.TestCase):
-    """A restatement refreshes an existing row. Two copies of one fact are not two memories."""
+    """Similar statements remain live until an explicit correction links them."""
 
     @classmethod
     def setUpClass(cls):
@@ -432,17 +432,25 @@ class NearDuplicateMergeTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.store = MemoryStore(Path(self.folder.name) / 'memory.sqlite3')
 
-    def test_a_restatement_links_the_wordings_without_losing_the_original(self):
-        self.assertTrue(self.store.remember(fact('I live in Pune with my dog Mochi.')))
-        # A differently worded copy of the same fact is not a second memory: it refreshes the row
-        # instead of inserting one, the way an exact repeat does.
-        original=self.store.row_id('I live in Pune with my dog Mochi.')
-        self.assertTrue(self.store.remember(fact('I moved to Pune last month, Mochi came with me.')))
+    def test_similar_facts_stay_live_until_explicitly_corrected(self):
+        # Moving date and dog ownership are different facts, even at high similarity.
+        first = 'I live in Pune with my dog Mochi.'
+        second = 'I moved to Pune last month, Mochi came with me.'
+        self.assertTrue(self.store.remember(fact(first)))
+        self.assertTrue(self.store.remember(fact(second)))
+        original = self.store.row_id(first)
+        replacement = self.store.row_id(second)
+        self.assertNotEqual(original, replacement)
         self.assertEqual(self.store.stats()['memories'], 2)
-        self.assertEqual(len(self.store.recent(10)), 2)
-        replacement=self.store.row_id('I moved to Pune last month, Mochi came with me.')
         with contextlib.closing(self.store._connect()) as db:
-            self.assertEqual(db.execute('SELECT superseded_by FROM memories WHERE id=?',(original,)).fetchone()[0],replacement)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL').fetchone()[0], 2)
+        # An explicit correction should reuse the existing target and preserve history.
+        result = self.store.supersede(original, second, fact(second))
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['replaced_with'], replacement)
+        with contextlib.closing(self.store._connect()) as db:
+            self.assertEqual(db.execute('SELECT id,superseded_by FROM memories ORDER BY id').fetchall(),
+                             [(original, replacement), (replacement, None)])
 
     def test_an_unrelated_record_is_still_stored(self):
         self.assertTrue(self.store.remember(fact('I live in Pune with my dog Mochi.')))
@@ -456,7 +464,7 @@ class NearDuplicateMergeTests(unittest.TestCase):
         result = self.store.supersede(first, 'I moved to Pune last month, Mochi came with me.',
                                       fact('I moved to Pune last month, Mochi came with me.'))
         self.assertTrue(result['ok'])
-        # A third restatement must land on the live row, not on the one that has been superseded.
+        # A third statement must leave the existing correction intact.
         self.assertTrue(self.store.remember(fact('I am living in Pune now with Mochi.')))
         self.assertEqual(self.store.stats()['memories'], 3)
 
