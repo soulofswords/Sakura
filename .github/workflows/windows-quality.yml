@@ -39,6 +39,6 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pip-audit
       - name: Audit explicit Agent dependency profile
-        run: python -m pip_audit -r requirements-agent.txt --progress-spinner off
+        run: python .github/audit_profile.py requirements-agent.txt
       - name: Audit core media and document dependencies
-        run: python -m pip_audit -r requirements.txt --progress-spinner off
+        run: python .github/audit_profile.py requirements.txt
