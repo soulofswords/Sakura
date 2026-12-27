@@ -9,7 +9,7 @@ from config import BASE_DIR
 
 ASSETS_DIR=BASE_DIR/'kokoro-assets'
 # Only use an explicitly provisioned local cache. ensure_assets still verifies both hashes.
-if os.name == 'nt' and (BASE_DIR/'use-ssd-cache.flag').is_file() and os.environ.get('LOCALAPPDATA'):
+if os.name == 'nt' and any((BASE_DIR/flag).is_file() for flag in ('use-ssd-cache.flag','use-voice-cache.flag')) and os.environ.get('LOCALAPPDATA'):
     _ssd = Path(os.environ['LOCALAPPDATA'])/'SakuraFastCache'/'kokoro-assets'
     if all((_ssd/name).is_file() for name in ('kokoro-v1.0.int8.onnx','voices-v1.0.bin')):
         ASSETS_DIR = _ssd
@@ -175,6 +175,20 @@ def prepare():
         return status()
 
 
+def _speech_edges(samples, rate):
+    """Keep a short natural breath without stacking model padding on phrase pauses."""
+    import numpy as np
+    samples = np.asarray(samples, dtype=np.float32)
+    if samples.ndim != 1 or not np.isfinite(samples).all():
+        return samples
+    spoken = np.flatnonzero(np.abs(samples) > .0005)
+    if not spoken.size:
+        return samples
+    start = max(0, spoken[0] - round(rate * .025))
+    stop = spoken[-1] + 1 + round(rate * .070)
+    return samples[start:stop]
+
+
 def render_speech(text,path,*,voice='af_heart',language='English',locale='en-us',rate='+0%',phrase_pause=None):
     prepare()
     import numpy as np
@@ -194,14 +208,14 @@ def render_speech(text,path,*,voice='af_heart',language='English',locale='en-us'
                 chunks=[]
                 for phrase, phrase_rate, pause in speech_phrases(text, percent, phrase_pause):
                     audio,sample_rate=_engine.create(phrase,voice=voice,speed=1+phrase_rate/100,lang=locale)
-                    chunks.append(np.asarray(audio,dtype=np.float32))
+                    chunks.append(_speech_edges(audio, sample_rate))
                     if pause:
                         chunks.append(np.zeros(round(sample_rate*pause),dtype=np.float32))
                 samples=np.concatenate(chunks)
         samples=np.asarray(samples,dtype=np.float32)
         if not samples.size or not np.isfinite(samples).all() or not np.any(np.abs(samples)>1e-5):
             raise RuntimeError('Kokoro returned empty or invalid speech.')
-        sf.write(str(path),samples,sample_rate,subtype='PCM_16')
+        sf.write(str(path),_speech_edges(samples, sample_rate),sample_rate,subtype='PCM_16')
         return str(path)
     except Exception:
         Path(path).unlink(missing_ok=True)

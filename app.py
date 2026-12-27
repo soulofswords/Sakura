@@ -7,6 +7,7 @@ import os
 import asyncio
 import sys
 import tempfile
+import sqlite3
 import uuid
 import webbrowser
 import mimetypes
@@ -355,7 +356,10 @@ def forget_about(topic):
                 'reply': 'Use Clear memory in Settings to forget everything. Here I only forget a topic you name.'}
     if llm is None:
         raise RuntimeError('My memory is still starting up. Try that again in a moment.')
-    return {'ok': True, 'reply': llm.forget_about(topic), 'data': {}}
+    reply = llm.forget_about(topic)
+    if desktop_transcript is not None:
+        desktop_transcript.forget(topic, llm._topic_words)
+    return {'ok': True, 'reply': reply, 'data': {}}
 
 
 @asynccontextmanager
@@ -3210,7 +3214,7 @@ async def _chat_core(payload: dict, resolved_reply=None, skip_retrieval=False, p
     if offer_search and not attached and not payload.get('screen_reaction') and not payload.get('camera_reaction'):
         from search_confirmation import search_consent
         reply=search_consent.offer(text,reply,getattr(llm,'reply_language','English'))
-
+    
     # OpenAmika-style: the model emits a register-key tag (e.g. casual_shy). The avatar reads
     # coarse visual moods, so map the tag through visual_mood instead of comparing it to them.
     # A command reply never went through the model, so it must not inherit a stale tag.
@@ -3339,8 +3343,54 @@ async def decide_companion_command(payload:dict):
     except ValueError as error:return JSONResponse({'error':str(error)},400)
 
 
+desktop_transcript = None
+if EDITION != "vtuber" and os.environ.get("SAKURA_CHAT_DIRECTORY"):
+    from desktop_transcript import DesktopTranscript
+    desktop_transcript = DesktopTranscript(os.environ["SAKURA_CHAT_DIRECTORY"])
+
+
+@app.get("/api/unity/desktop-transcript")
+async def desktop_chat_page(request: Request, before: int = 0):
+    from local_api_security import desktop_access_allowed
+    from personal_features import features
+    if not desktop_access_allowed(request) or desktop_transcript is None or features().guest():
+        return JSONResponse({"error": "Desktop chat history unavailable."}, 403)
+    if not 0 <= before < 2**63:
+        return JSONResponse({"error": "Invalid history cursor."}, 400)
+    return await run_in_threadpool(desktop_transcript.page, before)
+
+
+@app.post("/api/unity/desktop-transcript")
+async def save_local_exchange(request: Request, payload: dict):
+    """Unity answers some app-help and vision questions without calling the LLM."""
+    from local_api_security import desktop_access_allowed
+    from personal_features import features
+    if not desktop_access_allowed(request) or desktop_transcript is None or features().guest():
+        return JSONResponse({"error": "Desktop chat history unavailable."}, 403)
+    await run_in_threadpool(desktop_transcript.append, payload.get("question"), payload.get("answer"),
+                            desktop_transcript.epoch)
+    return {"ok": True}
+
+
 @app.post("/api/chat")
 async def chat(payload: dict):
+    from personal_features import features
+    archive = desktop_transcript
+    save = (archive is not None and payload.get("surface") == "companion"
+            and not any(payload.get(k) for k in ("phone", "screen_reaction", "camera_reaction", "screen_observation", "ai_vtuber"))
+            and not features().guest())
+    epoch = archive.epoch if save else None
+    question = payload.get("text")
+    result = await _answer_chat(payload)
+    if save and isinstance(result, dict) and not result.get("error") and not features().guest():
+        try:
+            await run_in_threadpool(archive.append, question, result.get("reply"), epoch)
+        except (OSError, sqlite3.Error):
+            result["transcript_unsaved"] = True
+    return result
+
+
+async def _answer_chat(payload: dict):
     from response_evidence import Evidence, retrieve, threshold, response_answer
     text=payload.get('text')
     if not isinstance(text,str) or not text.strip():
@@ -3967,20 +4017,9 @@ async def clear_history():
     attachments.clear()
     from search_confirmation import search_consent
     search_consent.clear()
-    # Respect chat_retention_days setting: only keep recent history
-    # 0 means keep all history indefinitely
-    retention_days = get_settings().get("chat_retention_days", 30)
-    if retention_days > 0:
-        # Keep only the most recent messages; drop older ones
-        # We preserve the last (retention_days * 2) messages as a rough filter.
-        # This is a simple count-based approach since entries lack timestamps.
-        max_keep = max(1, int(retention_days) * 2)
-        if len(llm.history) > max_keep:
-            llm.history = llm.history[-max_keep:]
-    else:
-        llm.history.clear()
-    llm._memory_epoch += 1
-    llm._save_memory()
+    if desktop_transcript is not None:
+        await run_in_threadpool(desktop_transcript.clear)
+    await run_in_threadpool(llm.clear_history)
     return {"ok": True}
 
 
@@ -3989,6 +4028,8 @@ async def refresh_memory():
     if llm is None:return JSONResponse({"error":"Memory is unavailable in tracking-only mode."},409)
     from starlette.concurrency import run_in_threadpool
     count = await run_in_threadpool(llm.refresh_memory)
+    if desktop_transcript is not None:
+        return {"ok": True, "messages": count, "message": "Chat is saved on this computer until you clear it."}
     return {"ok": True, "messages": count, "message": "Chat lasts only for this app session and clears when you exit." if not llm.persist_memory else "Memory refreshed."}
 
 
@@ -4346,3 +4387,5 @@ if __name__ == "__main__":
     print("  ──────────────────────────────────────────")
     print()
     gui_server.launch()
+
+
