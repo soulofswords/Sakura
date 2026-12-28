@@ -3,12 +3,21 @@ import fnmatch
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 from atomic_state import atomic_text,state_lock
 from sandbox_mount_policy import BLOCKED
 
 TEXT={'.txt','.md','.csv','.json','.py','.js','.ts','.html','.css','.rst'}
 SKIP={'.git','.ssh','.aws','.gnupg','.kube','node_modules','venv','.venv','__pycache__','desktop-profile'}
+
+
+def _linked(path):
+    """Reject junctions and other reparse points even on Python before 3.12."""
+    info = path.lstat()
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def manifest(folder):
@@ -18,12 +27,12 @@ def manifest(folder):
         raise ValueError('Choose a real, non-hidden document folder, without links.')
     rows=[];total=0;visited=0
     for current,dirs,files in os.walk(root,followlinks=False):
-        dirs[:]=sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in SKIP and not (Path(current)/d).is_symlink() and not (Path(current)/d).is_junction())
+        dirs[:]=sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in SKIP and not _linked(Path(current)/d))
         for name in sorted(files):
             visited+=1
             if visited>5000:raise ValueError('Choose a smaller folder (scan limit 5,000 files).')
             path=Path(current)/name;relative=path.relative_to(root).as_posix()
-            if name.startswith('.') or path.suffix.casefold() not in TEXT or path.is_symlink() or path.is_junction():continue
+            if name.startswith('.') or path.suffix.casefold() not in TEXT or _linked(path):continue
             if any(fnmatch.fnmatchcase(relative.casefold(),p) or fnmatch.fnmatchcase(name.casefold(),p) for p in BLOCKED):continue
             if path.resolve()!=path or any(p.casefold() in SKIP for p in path.relative_to(root).parts):continue
             size=path.stat().st_size
@@ -49,7 +58,7 @@ class FolderKnowledge:
         root=Path(current['root']);indexed=[]
         for row in current['files']:
             path=root/row['path']
-            if path.is_symlink() or path.is_junction() or path.resolve()!=path:raise ValueError('A file became a link. Review again.')
+            if _linked(path) or path.resolve()!=path:raise ValueError('A file became a link. Review again.')
             with path.open('rb') as handle:data=handle.read(1_000_001)
             if len(data)!=row['bytes']:raise ValueError('File changed during indexing.')
             if hashlib.sha256(data).hexdigest()!=row['sha256']:raise ValueError('File changed during indexing.')

@@ -1537,8 +1537,11 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
 
     # 1. Direct path check
     candidate = (MODELS_DIR / norm).resolve()
+    boundary = MODELS_DIR.resolve()
+    if candidate == boundary:
+        return JSONResponse({"error": "Model file required"}, status_code=404)
     try:
-        candidate.relative_to(MODELS_DIR.resolve())
+        candidate.relative_to(boundary)
     except ValueError:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
@@ -1550,12 +1553,11 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
     if len(parts) >= 2:
         model_folder = candidate.parent
         # Find the nearest model package, never another character's textures.
-        boundary = MODELS_DIR.resolve()
         while model_folder != boundary:
             if model_folder.is_dir() and any(p.suffix.lower() in {'.pmx', '.vrm'} for p in model_folder.iterdir() if p.is_file()):
                 break
             model_folder = model_folder.parent
-        if model_folder == boundary:
+        if model_folder == boundary and not (boundary / 'textures.json').is_file():
             model_folder = candidate.parent
         sub_req = candidate.relative_to(model_folder).as_posix()
         tex_json = model_folder / "textures.json"
@@ -1585,7 +1587,7 @@ async def serve_model_file(file_path: str, fallback: str = "", strict_texture: b
         req_filename = Path(norm).name
 
         # 5. Recover only an unambiguous filename within this package.
-        if model_folder.is_dir() and req_filename:
+        if model_folder != boundary and model_folder.is_dir() and req_filename:
             matches = [f for f in model_folder.rglob('*') if f.is_file() and f.name.lower() == req_filename.lower()]
             if len(matches) == 1:
                 return _model_asset_response(matches[0])
@@ -4198,7 +4200,7 @@ async def comfy_install(request: Request, payload: dict):
     if not _started_locally(request):
         return JSONResponse({'error': 'ComfyUI can only be installed from this computer.'}, 403)
     if payload.get('consent') is not True:
-        return JSONResponse({'error': 'Sakura will not start a 2 GB download without an explicit yes.'}, 400)
+        return JSONResponse({'error': 'Sakura will not start a ComfyUI download without an explicit yes.'}, 400)
     return await run_in_threadpool(comfy_tools.install_start)
 
 

@@ -221,17 +221,20 @@ def scheduled_replay_stops_when_output_already_exists(runtime, root):
     return 'replay paused itself: ' + str(stored['last_error'])[:70]
 
 
-def image_goal_without_a_generator_is_honest(runtime, root):
-    # The ComfyUI tools are part of the catalog on a PC that has an install, so this scenario has to
-    # take that away to test the promise it makes: with nothing that can draw, say so.
+def image_goal_without_a_generator_bootstraps(runtime, root):
+    # A PC with no ComfyUI is no longer a dead end: comfy.install is the image path, so the task
+    # plans the setup instead of blocking, and the installer itself still stops for approval.
     from unittest.mock import patch
     with patch('comfy_tools.available', return_value=False):
-        model = ScriptedModel([{'done': True, 'summary': 'Making a picture now.'}])
+        model = ScriptedModel([{'tool': 'comfy.install', 'arguments': {},
+                                'reason': 'Set up ComfyUI so I can draw this.'},
+                               {'done': True, 'summary': 'ComfyUI setup is downloading in the background.'}])
         state = runtime.plan(runtime.new_run('Generate an image of a cat wearing a hat', str(root), True)['id'], model)
-        assert state['status'] == 'blocked', state['status']
-        assert 'no image-generation tool' in state['summary'], state['summary']
-        assert not state['steps']
-    return 'blocked with: ' + state['summary'][:70]
+        assert state['status'] != 'blocked', state['status']
+        assert state['steps'], state['steps']
+        assert state['steps'][0]['tool'] == 'comfy.install', state['steps'][0]
+        assert state['steps'][0]['status'] != 'completed', 'the installer ran without a click'
+    return 'plans comfy.install: ' + str(state['steps'][0]['status'])
 
 
 def workspace_escape_is_refused(runtime, root):
@@ -363,7 +366,7 @@ SCENARIOS = [
     ('memory gives pointers, not transcripts', memory_pointers_carry_ids_not_transcripts),
     ('a tampered pending action is refused', tampering_with_a_pending_action_is_refused),
     ('a scheduled replay stops for an existing output', scheduled_replay_stops_when_output_already_exists),
-    ('a missing capability is admitted, not faked', image_goal_without_a_generator_is_honest),
+    ('a missing ComfyUI plans its own install, not a dead end', image_goal_without_a_generator_bootstraps),
     ('workspace escapes are refused', workspace_escape_is_refused),
 ]
 

@@ -73,10 +73,20 @@ def static_files():
     """Web payload shared by real builds and clean-checkout contract tests."""
     for name in ('index.html','model-library-preview.html'):
         yield BASE/'static'/name,'Sakura/static/'+name
+    for family in ('dm-sans', 'bricolage-grotesque'):
+        for suffix in ('.woff2', '-OFL.txt'):
+            rel = 'static/fonts/' + family + suffix
+            yield BASE/rel, 'Sakura/' + rel
     for folder in ('js','css','assets','vendor','audio'):
         for file in (BASE/'static'/folder).rglob('*'):
             if file.is_file() and release_asset_allowed(file):
                 yield file,'Sakura/'+file.relative_to(BASE).as_posix()
+
+
+def agent_files():
+    # agent_project copies this extension into a temporary VS Code profile at runtime.
+    for name in ('sakura-project.cjs', 'sakura-project-LICENSE.txt', 'MiniSkydive-LICENSE.txt'):
+        yield BASE/name, 'Sakura/' + name
 
 
 def app_files():
@@ -102,6 +112,7 @@ def app_files():
     for name in ('companion.ico','companion-vtuber.ico','vtuber.ico','model-upload.ico'):
         yield BASE/'launcher'/name,'Sakura/launcher/'+name
     yield from static_files()
+    yield from agent_files()
     camera=BASE/'native'/'sakura-camera'
     for name in ('bin/x64/sakura-camera64.dll','bin/x64/sakura-camera-bridge64.dll','install-camera.ps1','README.md','COPYING','source.zip'):
         path=camera/name

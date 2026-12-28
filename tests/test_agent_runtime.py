@@ -447,17 +447,15 @@ class AgentTests(unittest.TestCase):
     def test_planner_ignores_trailing_provider_text_after_one_valid_object(self):
         value=_decode_plan('{"tool":"files.list","arguments":{"path":"."},"reason":"Find resume"}\nprovider footer')
         self.assertEqual(value['tool'],'files.list')
-    def test_image_request_is_not_marked_complete_without_image_tool(self):
-        # The ComfyUI tools are in the catalog on a PC that has an install, so this check has to
-        # take that away to test the promise it actually makes: with nothing that can draw, admit it.
-        model=Mock()
-        run=self.runtime.new_run('Generate an image of a boy reading',str(self.root))
+    def test_a_pc_without_comfyui_offers_the_installer_not_a_dead_end(self):
+        # With no install the drawing tools stay hidden, but comfy.install is the way to a first
+        # image, so the catalog keeps it and an image task plans the setup instead of blocking.
         with patch('comfy_tools.available',return_value=False):
-            result=self.runtime.plan(run['id'],model)
-        model._request_raw.assert_not_called()
-        self.assertEqual(result['status'],'blocked')
-        self.assertIn('no image-generation tool is connected',result['summary'])
-        self.assertEqual(result['steps'],[])
+            names={item['name'] for item in self.runtime.catalog()}
+        self.assertIn('comfy.install',names)
+        self.assertNotIn('image.generate',names)
+        self.assertNotIn('comfy.start',names)
+        self.assertNotIn('comfy.status',names)
     def test_planner_cannot_claim_completion_while_describing_future_work(self):
         model=Mock();model._request_raw.return_value=json.dumps({'done':True,'summary':'Proceeding to generate the image now.'})
         result=self.runtime.plan(self.run['id'],model)

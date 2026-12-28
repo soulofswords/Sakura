@@ -8,6 +8,7 @@ Only a loopback ComfyUI address is accepted, because ComfyUI has no authenticati
 """
 import json
 import os
+import hashlib
 import re
 import shutil
 import subprocess
@@ -545,7 +546,7 @@ def launch_command(root, value=''):
 def installed_roots():
     """Portable ComfyUI folders this machine actually has, without assuming a drive letter."""
     import os
-    candidates = [os.environ.get('SAKURA_COMFY_DIR', '')]
+    candidates = [os.environ.get('SAKURA_COMFY_DIR', ''), default_target(), str(Path(__file__).resolve().parent.parent / PORTABLE_FOLDER)]
     for drive in ('C:\\', 'D:\\', 'E:\\', 'F:\\', 'G:\\'):
         for leaf in (Path('AI') / 'ComfyUI_windows_portable', 'ComfyUI_windows_portable', Path('Programs') / 'ComfyUI'):
             candidates.append(str(Path(drive) / leaf))
@@ -556,7 +557,7 @@ def installed_roots():
         path = Path(item).expanduser()
         if (path / 'python_embeded' / 'python.exe').is_file() and (path / 'ComfyUI' / 'main.py').is_file():
             found.append(str(path.resolve()))
-    return found
+    return list(dict.fromkeys(found))
 
 
 def available():
@@ -566,7 +567,10 @@ def available():
     it, because asking that server would mean a network call on every planner pass.
     """
     import os
-    return bool(installed_roots()) or bool(str(os.environ.get('SAKURA_COMFY_URL', '')).strip())
+    if os.environ.get('SAKURA_COMFY_URL', '').strip():
+        return True
+    roots = installed_roots()
+    return bool(roots and next(_models(checkpoint_folder(roots[0])), None))
 
 
 # The official ComfyUI Windows portable, pinned to one GitHub release so the installer never follows a
@@ -578,6 +582,18 @@ PORTABLE_BYTES = 2054382457
 PORTABLE_FOLDER = 'ComfyUI_windows_portable'
 MIN_FREE_BYTES = 12_000_000_000
 TAR = 'C:/Windows/System32/tar.exe'
+# The default checkpoint fetched right behind the portable: the Comfy-Org archive's fp16 SD 1.5,
+# pinned to its exact byte count the same way the portable is. It is small (about 2.1 GB) and the
+# stock CheckpointLoaderSimple graph loads it, so a fresh install draws without the user choosing
+# a model. A checkpoint the user added is always left alone; only an empty folder draws the default.
+CHECKPOINT_URL = 'https://huggingface.co/Comfy-Org/stable-diffusion-v1-5-archive/resolve/9cfd069101959ca3828bf9c04a4419870832b74f/v1-5-pruned-emaonly-fp16.safetensors'
+CHECKPOINT_BYTES = 2_132_696_762
+CHECKPOINT_NAME = 'v1-5-pruned-emaonly-fp16.safetensors'
+DOWNLOAD_HASHES = {
+    PORTABLE_URL: '7170c2db49c182a81adcc051e80234f99dd891656fb200737f87797876348f96',
+    CHECKPOINT_URL: 'e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916',
+}
+CHECKPOINT_MODEL_SUFFIXES = ('.safetensors', '.ckpt', '.pth', '.pt', '.gguf', '.bin', '.pkl')
 
 
 def default_target():
@@ -595,11 +611,78 @@ def free_bytes(target):
         return 0
 
 
+def checkpoint_folder(root=''):
+    """The checkpoints folder of the ComfyUI found on this PC, or the install target when there is none yet."""
+    base = Path(root or next(iter(installed_roots()), default_target()))
+    return base / 'ComfyUI' / 'models' / 'checkpoints'
+
+
+def _models(folder):
+    for path in folder.rglob('*'):
+        if path.suffix.lower() in CHECKPOINT_MODEL_SUFFIXES and path.is_file() and path.stat().st_size:
+            yield path.relative_to(folder).as_posix()
+
+
+def checkpoint_state(root=''):
+    """What this install's checkpoints folder already holds, and whether the default is still missing.
+
+    A half-downloaded .download file is not a model and never counts as one; it is the resume point
+    of an interrupted fetch.
+    """
+    folder = checkpoint_folder(root)
+    models = sorted(_models(folder))
+    partial = folder / (CHECKPOINT_NAME + '.download')
+    return {'folder': str(folder), 'models': models, 'default': CHECKPOINT_NAME, 'needed': not models,
+            'partial_bytes': partial.stat().st_size if partial.exists() else 0,
+            'url': CHECKPOINT_URL, 'bytes': CHECKPOINT_BYTES}
+
+
+def ensure_checkpoint(root='', on_progress=None, cancel_event=None):
+    """Fetch the pinned default checkpoint unless this install already holds a model of its own.
+
+    Bytes stream to a .download file and are renamed only once complete, so a cancelled half never
+    poses as a model ComfyUI could try to load, and asking again resumes from the partial file.
+    """
+    folder = checkpoint_folder(root)
+    state = checkpoint_state(root)
+    if not state['needed']:
+        return {'ok': True, 'already': True, 'models': state['models']}
+    final = folder / CHECKPOINT_NAME
+    if final.exists():
+        raise ComfyError('An empty file already occupies the default checkpoint path. Move it aside and retry.')
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / (CHECKPOINT_NAME + '.download')
+    _download(CHECKPOINT_URL, CHECKPOINT_BYTES, part, on_progress, cancel_event)
+    models = sorted(_models(folder))
+    if models:
+        return {'ok': True, 'already': True, 'models': models}
+    part.rename(final)
+    return {'ok': True, 'already': False, 'path': str(final), 'bytes': CHECKPOINT_BYTES}
+
+
 def install_plan(target=''):
-    """What installing ComfyUI would cost on this PC, before anything is downloaded."""
+    """What setting up ComfyUI on this PC would cost, before anything is downloaded.
+
+    Three states: a portable with a checkpoint is done; a portable without one only needs the
+    checkpoint; nothing there needs the full install.
+    """
     target = str(target or default_target())
-    if installed_roots():
-        return {'already': True, 'roots': installed_roots(), 'target': target}
+    roots = installed_roots()
+    if roots:
+        target = roots[0]
+        state = checkpoint_state(target)
+        if not state['needed']:
+            return {'already': True, 'roots': roots, 'target': target, 'checkpoint': state,
+                    'note': 'A ComfyUI portable with a checkpoint is already on this PC.'}
+        free = free_bytes(state["folder"])
+        problems = []
+        if free < CHECKPOINT_BYTES - min(state['partial_bytes'], CHECKPOINT_BYTES) + 500_000_000:
+            problems.append('Only %.1f GB is free near %s; the checkpoint needs about 2.1 GB.' % (free / 1e9, target))
+        return {'already': False, 'partial': True, 'roots': roots, 'url': CHECKPOINT_URL,
+                'bytes': CHECKPOINT_BYTES, 'target': target, 'checkpoint': state,
+                'free_gb': round(free / 1e9, 1), 'ok': not problems, 'problems': problems,
+                'note': 'The ComfyUI portable is installed; its default checkpoint (%s) is missing, '
+                        'so this only fetches that.' % CHECKPOINT_NAME}
     free = free_bytes(target)
     problems = []
     if os.name != 'nt':
@@ -608,9 +691,11 @@ def install_plan(target=''):
         problems.append('Windows tar (bsdtar) was not found, so the .7z could not be unpacked.')
     if free < MIN_FREE_BYTES:
         problems.append('Only %.1f GB is free near %s; this needs about 12 GB.' % (free / 1e9, target))
-    return {'already': False, 'url': PORTABLE_URL, 'bytes': PORTABLE_BYTES, 'target': target,
+    return {'already': False, 'url': PORTABLE_URL, 'bytes': PORTABLE_BYTES + CHECKPOINT_BYTES, 'target': target,
             'free_gb': round(free / 1e9, 1), 'ok': not problems, 'problems': problems,
-            'note': 'About 2 GB to download and about 7 GB once unpacked. It still needs a checkpoint before it can draw.'}
+            'checkpoint': checkpoint_state(target),
+            'note': 'About 2 GB to download and about 7 GB once unpacked, plus a 2.1 GB default '
+                    'checkpoint so it can draw without the user choosing a model.'}
 
 
 def _download(url, expected, dest, on_progress=None, cancel_event=None):
@@ -622,12 +707,34 @@ def _download(url, expected, dest, on_progress=None, cancel_event=None):
     dest = Path(dest)
     done = dest.stat().st_size if dest.exists() else 0
 
+    if done > expected:
+        raise ComfyError('The existing download exceeds the expected size. Move it aside before retrying.')
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise ComfyError('Cancelled. The download can resume later.')
+
+    def verify():
+        digest = hashlib.sha256()
+        with dest.open('rb') as data:
+            for chunk in iter(lambda: data.read(4 * 1024 * 1024), b''):
+                check_cancel()
+                digest.update(chunk)
+        if digest.hexdigest() != DOWNLOAD_HASHES[url]:
+            dest.unlink(missing_ok=True)
+            raise ComfyError('Download integrity check failed. Retry to download a fresh copy.')
+
+    check_cancel()
+    if done == expected:
+        if on_progress:
+            on_progress(done, expected)
+        return verify()
+
     def get(start):
         return requests.get(url, stream=True, timeout=(15, 180), proxies={'http': '', 'https': '', 'all': ''},
                             headers={'Range': 'bytes=%d-' % start} if start else {})
 
     response = get(done)
-    if done and response.status_code != 206:
+    if done and (response.status_code != 206 or not response.headers.get('Content-Range', '').startswith('bytes %d-' % done)):
         response.close()
         done = 0
         response = get(0)
@@ -652,8 +759,10 @@ def _download(url, expected, dest, on_progress=None, cancel_event=None):
         response.close()
     if done != expected:
         raise ComfyError('The download reached %d of %d bytes. Ask again to resume.' % (done, expected))
+    verify()
 
 
+_START_LOCK = threading.Lock()
 _INSTALL_LOCK = threading.Lock()
 _INSTALL_CANCEL = threading.Event()
 _INSTALL = {'phase': 'idle', 'percent': 0.0, 'downloaded_bytes': 0, 'total_bytes': PORTABLE_BYTES,
@@ -672,38 +781,63 @@ def install_archive_target(target=''):
     return str(base.parent / (PORTABLE_FOLDER + '.7z'))
 
 
-def install_start(target='', archive=''):
+def install_start(target='', archive='', *, reviewed=None):
+    with _START_LOCK:
+        return _start_locked(target, archive, reviewed)
+
+
+def _start_locked(target, archive, reviewed):
     """Begin the download in the background and report it, because it outlasts any one request."""
     state = install_state()
-    if state['phase'] in ('downloading', 'unpacking'):
+    if state['phase'] in ('downloading', 'unpacking', 'checkpoint'):
         return state
     plan = install_plan(target)
     if plan.get('already'):
         install_report(PORTABLE_BYTES, PORTABLE_BYTES, 'installed')
         return dict(install_state(), roots=plan['roots'],
-                    message='A ComfyUI portable is already on this PC, so nothing was downloaded.')
+                    message='A ComfyUI portable with a checkpoint is already on this PC, so nothing was downloaded.')
+    if reviewed and any(plan.get(k) != reviewed.get(k) for k in ('target', 'url', 'bytes')):
+        raise ComfyError('The installation changed since review. Review the new download before starting.')
     if not plan['ok']:
         install_report(0, PORTABLE_BYTES, 'refused', ' '.join(plan['problems']))
         return dict(install_state(), problems=plan['problems'], plan=plan)
     archive = archive or install_archive_target(plan['target'])
     _INSTALL_CANCEL.clear()
-    install_report(Path(archive).stat().st_size if Path(archive).exists() else 0, PORTABLE_BYTES, 'downloading')
+    with _INSTALL_LOCK:
+        _INSTALL['result'] = None
+    if plan.get('partial'):
+        install_report(plan['checkpoint']['partial_bytes'], CHECKPOINT_BYTES, 'checkpoint')
+    else:
+        install_report(Path(archive).stat().st_size if Path(archive).exists() else 0, PORTABLE_BYTES, 'downloading')
     threading.Thread(target=_install_worker, args=(plan['target'], archive), daemon=True,
                      name='SakuraComfyInstall').start()
     return dict(install_state(), plan=plan, archive=archive)
 
 
 def _install_worker(target, archive):
+    # The worker moves through downloading, unpacking and checkpoint; progress keeps reporting
+    # against whichever file the current phase is actually writing.
+    current = {'phase': 'downloading'}
+
+    def report(done, total):
+        install_report(done, total, current['phase'])
+
+    def phase(name):
+        current['phase'] = name
+        if name == 'checkpoint':
+            install_report(checkpoint_state(target)['partial_bytes'], CHECKPOINT_BYTES, name)
+        else:
+            install_report(PORTABLE_BYTES, PORTABLE_BYTES, name)
+
     try:
-        result = install(target=target, archive=archive,
-                         on_progress=lambda done, total: install_report(done, total, 'downloading'),
-                         on_phase=lambda name: install_report(PORTABLE_BYTES, PORTABLE_BYTES, name),
+        result = install(target=target, archive=archive, on_progress=report, on_phase=phase,
                          cancel_event=_INSTALL_CANCEL)
         with _INSTALL_LOCK:
             _INSTALL.update({'phase': 'ready', 'percent': 100.0, 'error': '', 'result': result})
-    except (ComfyError, OSError, ValueError) as error:
+    except (ComfyError, OSError, ValueError, requests.RequestException, subprocess.SubprocessError) as error:
         with _INSTALL_LOCK:
-            _INSTALL.update({'phase': 'failed', 'error': str(error)[:400]})
+            message = 'Network error. Retry to resume the download.' if isinstance(error, requests.RequestException) else str(error)[:400]
+            _INSTALL.update({'phase': 'cancelled' if _INSTALL_CANCEL.is_set() else 'failed', 'error': message})
 
 
 def install_state():
@@ -713,11 +847,9 @@ def install_state():
 
 def install_cancel():
     """Stop asking for more bytes; what is already down stays on disk to resume from."""
-    _INSTALL_CANCEL.set()
     with _INSTALL_LOCK:
-        if _INSTALL['phase'] == 'downloading':
-            _INSTALL.update(phase='cancelled',
-                            error='Stopped. The partial download stays on disk, so asking again resumes it.')
+        if _INSTALL['phase'] in ('downloading', 'unpacking', 'checkpoint'):
+            _INSTALL_CANCEL.set()
     return install_state()
 
 
@@ -739,15 +871,24 @@ def install(target='', on_progress=None, on_phase=None, cancel_event=None, archi
 
     Bytes are capped to the pinned release's declared size, the folder is committed only once it
     provably holds its own interpreter and entry point, and SAKURA_COMFY_DIR is set in-process so the
-    image tools find the new install without a restart.
+    image tools find the new install without a restart. The default checkpoint is fetched behind it,
+    so a finished install can actually draw; a portable that is already on this PC but holds no
+    checkpoint only fetches that, which is how an interrupted setup finishes on the next ask.
     """
-    existing = installed_roots()
-    if existing:
-        return {'ok': True, 'already': True, 'roots': existing}
-    target = Path(str(target or default_target()))
-    plan = install_plan(str(target))
-    if not plan['ok']:
+    plan = install_plan(target)
+    if not plan.get('already') and not plan['ok']:
         raise ComfyError(' '.join(plan['problems']))
+    existing = plan.get('roots')
+    if existing:
+        target = Path(existing[0])
+        if not checkpoint_state(str(target))['needed']:
+            return {'ok': True, 'already': True, 'roots': existing}
+        if on_phase:
+            on_phase('checkpoint')
+        fetched = ensure_checkpoint(str(target), on_progress, cancel_event)
+        return {'ok': True, 'already': True, 'roots': existing, 'checkpoint': fetched,
+                'note': 'The portable was already installed; its default checkpoint was fetched.'}
+    target = Path(str(target or default_target()))
     if target.name != PORTABLE_FOLDER:
         raise ComfyError('The install folder must be named %s so the archive lines up.' % PORTABLE_FOLDER)
     if target.exists() and any(target.iterdir()):
@@ -766,4 +907,8 @@ def install(target='', on_progress=None, on_phase=None, cancel_event=None, archi
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     os.environ['SAKURA_COMFY_DIR'] = str(target)
-    return {'ok': True, 'already': False, 'path': str(target), 'bytes': PORTABLE_BYTES, 'archive_removed': True}
+    if on_phase:
+        on_phase('checkpoint')
+    fetched = ensure_checkpoint(str(target), on_progress, cancel_event)
+    return {'ok': True, 'already': False, 'path': str(target), 'bytes': PORTABLE_BYTES,
+            'archive_removed': True, 'checkpoint': fetched}

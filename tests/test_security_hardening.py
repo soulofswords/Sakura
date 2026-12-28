@@ -75,8 +75,16 @@ class PlannerAndRoutingTests(unittest.TestCase):
 class AndroidGatewayTests(unittest.TestCase):
     def test_actual_java_gateway_and_reply_encoding(self):
         cache=ROOT/'tools/android-cache'
+        import os
         java=next((cache/'jdk').glob('*/bin/javac.exe'),None)
+        if not java and os.getenv('JAVA_HOME'):
+            candidate = Path(os.environ['JAVA_HOME'])/'bin/javac.exe'
+            if candidate.is_file():
+                java = candidate
         platform=next((cache/'platform').glob('*/android.jar'),None)
+        sdk = os.getenv('ANDROID_SDK_ROOT') or os.getenv('ANDROID_HOME')
+        if not platform and sdk:
+            platform = next((Path(sdk)/'platforms').glob('android-*/android.jar'), None)
         json_jar=cache/'security-test/json-20240303.jar'
         if not java or not platform or not json_jar.exists():self.skipTest('Android SDK/JDK and cached JSON test dependency required')
         harness='''package app.sakura.mobile;

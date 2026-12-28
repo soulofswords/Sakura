@@ -13,6 +13,9 @@
 /.github/workflows/*
 !/.github/workflows/*.yml
 !/*.py
+!/sakura-project.cjs
+!/sakura-project-LICENSE.txt
+!/MiniSkydive-LICENSE.txt
 !/requirements*.txt
 !/*.bat
 !/*.ps1

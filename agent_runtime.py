@@ -158,6 +158,7 @@ LOCAL_TOOLS=[
     {'name':'comfy.status','description':'Ask the ComfyUI on this computer whether it is answering, and report its version, free RAM, free VRAM and the checkpoint names it can load. Read-only: queues nothing, writes nothing and starts nothing. Run it before proposing image.generate, and choose the checkpoint from the list it returns.','inputSchema':{'type':'object','properties':{'base_url':{'type':'string','maxLength':200}},'additionalProperties':False}},
     {'name':'comfy.workflows','description':'Read the workflows already saved inside this computer’s ComfyUI folder and report what each one is for (txt2img, img2img, controlnet, inpaint, upscale, video), which prompt box Sakura can write into, and which are runnable from words alone. Read-only: nothing is queued or started. Run it when the user names a workflow of theirs, or to see what exists; image.generate picks a matching one by itself when no workflow is named.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}},
     {'name':'comfy.start','description':'Start the installed ComfyUI portable server on this computer so image.generate has something to talk to. It launches the folder’s own python_embeded command detached, writes its output to a log inside the task workspace, and returns the PID at once. The first generation after a start is the slow one because the checkpoint loads then.','inputSchema':{'type':'object','properties':{'folder':{'type':'string','maxLength':500,'description':'The ComfyUI_windows_portable folder. Leave it empty unless this PC holds more than one ComfyUI install; the install found on this PC is used either way.'}},'additionalProperties':False}},
+    {'name':'comfy.install','description':'Set up the official ComfyUI portable on this computer when none is installed: downloads the pinned ~2 GB runtime, unpacks it, and fetches a 2.1 GB default checkpoint so image.generate can draw. Runs in the background; call again to poll, cancel:true to stop. Then comfy.start, image.generate.','inputSchema':{'type':'object','properties':{'cancel':{'type':'boolean','description':'Stop the download in progress; what is already down stays on disk to resume from.'}},'additionalProperties':False}},
     {'name':'image.generate','description':'Draw one image locally with the ComfyUI already installed on this PC. It runs one of the user’s own saved workflows when there is a matching one (see comfy.workflows) and Sakura’s stock SDXL graph when there is not, always with a checkpoint the server lists itself. The prompt, size, sampler, seed, output path and which workflow ran are shown exactly as they will run, and this never auto-runs: it holds the GPU for minutes, so Sakura’s own local model is asked to step aside first and the file is created as a new image inside the task workspace, never over an existing one.','inputSchema':{'type':'object','properties':{'prompt':{'type':'string','minLength':1,'maxLength':1200},'negative':{'type':'string','maxLength':800},'width':{'type':'integer','minimum':512,'maximum':1536},'height':{'type':'integer','minimum':512,'maximum':1536},'steps':{'type':'integer','minimum':4,'maximum':60},'cfg':{'type':'number','minimum':1,'maximum':15},'sampler':{'type':'string','maxLength':40},'scheduler':{'type':'string','maxLength':30},'seed':{'type':'integer','minimum':0},'batch':{'type':'integer','minimum':1,'maximum':4},'checkpoint':{'type':'string','maxLength':400,'description':'A checkpoint name exactly as comfy.status lists it.'},'workflow':{'type':'string','maxLength':200,'description':'The name of one of the user’s saved workflows, exactly as comfy.workflows lists it. Left empty, Sakura picks the best match and falls back to its stock graph.'},'path':{'type':'string','maxLength':300,'description':'New .png inside the task workspace. Defaults to images/sakura-<seed>.png.'},'timeout_seconds':{'type':'integer','minimum':60,'maximum':1800},'base_url':{'type':'string','maxLength':200}},'required':['prompt'],'additionalProperties':False}},
 ]
 
@@ -359,6 +360,8 @@ class AgentRuntime:
 
     def _auto_allowed(self,action):
         if action['tool'] in ('clipboard.read','computer.click_control','computer.find_control'):return False
+        # Local generation must not silently turn into a cloud submission.
+        if action['tool']=='image.generate' and action.get('bindings',{}).get('kind')=='gemini':return False
         # A task may pin its own approval mode (the UI's Run Mode pills pass it in).
         # That pin wins over the global mode for this task only.
         with self.lock:
@@ -512,9 +515,12 @@ class AgentRuntime:
         # Offering image.generate on a PC with no ComfyUI would only produce a step that refuses at
         # review, so the local image tools appear when there is an install to talk to — and the
         # planner's own "no image tool is connected" reply stays the honest answer otherwise.
+        # comfy.install is the one exception: it is the way to a first image on a PC with nothing,
+        # so it stays offered while the drawing tools wait for an install to exist.
         import comfy_tools
         if not comfy_tools.available():
-            tools=[item for item in tools if item['name']!='image.generate' and not item['name'].startswith('comfy.')]
+            tools=[item for item in tools if item['name']=='comfy.install' or
+                   (item['name']!='image.generate' and not item['name'].startswith('comfy.'))]
         for identifier,items in list(self.connections.tools.items()):
             connection=self.connections.get(identifier)
             if connection.get('transport')=='builtin':continue  # Legacy adapters are retained, but external MCP is the active workflow.
@@ -987,6 +993,27 @@ class AgentRuntime:
                         'Windows permissions; the folder is not a sandbox. It is not granted --auto, so a permission '
                         'OpenCode has not been configured to allow goes unanswered rather than approved, and whatever '
                         'the instruction sends off this PC goes through OpenCode’s own provider settings.')
+        if tool=='comfy.install':
+            import comfy_tools
+            if args.get('cancel'):
+                action['preview'].update(operation='Stop the ComfyUI download in progress',
+                    warning='Stops asking for more bytes; what is already down stays on disk, so asking again resumes it.')
+                action['bindings']['cancel']=True
+            else:
+                plan=comfy_tools.install_plan()
+                if plan.get('already'):
+                    action['preview'].update(operation='ComfyUI is already set up on this computer',
+                        note='A portable install with a checkpoint was found, so nothing would be downloaded.',
+                        warning='Nothing changes: an install is already present. Use comfy.start, then image.generate.')
+                    action['bindings']['already']=True
+                elif not plan['ok']:
+                    raise ValueError('The step for comfy.install was not accepted: '+' '.join(plan['problems']))
+                else:
+                    action['bindings'].update(plan=plan)
+                    action['preview'].update(operation='Download and set up ComfyUI on this computer',
+                        url=plan.get('url',''),bytes=plan.get('bytes',0),target=plan['target'],
+                        note=plan.get('note',''),
+                        warning=plan.get('note','') + ' Download runs in the background. You can cancel in Settings.')
         if tool=='comfy.workflows':
             import comfy_tools
             folder=comfy_tools.workflow_folder()
@@ -1060,7 +1087,8 @@ class AgentRuntime:
             if not available:
                 # ComfyUI on this PC cannot draw right now: fall back to the Gemini
                 # API. A Gemini failure is reported as this step's error, first.
-                target=self._path(run,args.get('path') or 'images/sakura-gemini.png',must_exist=False)
+                args['path']=args.get('path') or 'images/sakura-gemini.png'
+                target=self._path(run,args['path'],must_exist=False)
                 if target.suffix.lower()!='.png':raise ValueError('Save the generated image as a .png inside this task workspace.')
                 if target.exists():raise ValueError('The step for image.generate was not accepted: '+str(target)
                     +' is already a file. Name a new path so nothing is overwritten.')
@@ -1072,11 +1100,17 @@ class AgentRuntime:
                     path=str(target),
                     note='ComfyUI on this PC is not usable for drawing right now, so this image goes through the Gemini API instead.',
                     warning='Sends the prompt to the Gemini API with your stored Gemini key and writes one new .png inside this task workspace. A Gemini failure is reported as this step\'s error, first.')
+                # This branch leaves _prepare early, so the approval digest has to be stamped
+                # here or the approved step would be refused as changed after review.
+                action['approval_digest']=digest({'tool':tool,'arguments':args,'bindings':action['bindings']})
                 return action
             chosen=str(args.get('checkpoint') or '').strip()
             if not available:
                 raise ValueError('The step for image.generate was not accepted: this ComfyUI has no checkpoint files in '
                     'its models/checkpoints folder, so there is nothing it could draw with. Put a model there first.')
+            if not chosen and available == [comfy_tools.CHECKPOINT_NAME]:
+                chosen = available[0]
+                args['checkpoint'] = chosen
             if not chosen:
                 raise ValueError('The step for image.generate was not accepted: name the checkpoint exactly as comfy.status '
                     'lists it. This ComfyUI has '+', '.join(available[:8])+'.')
@@ -1084,7 +1118,8 @@ class AgentRuntime:
                 raise ValueError('The step for image.generate was not accepted: ComfyUI has no checkpoint named '
                     +repr(chosen)+'. Choose one of '+', '.join(available[:8])+'.')
             try:
-                spec=comfy_tools.plan(args['prompt'],args.get('negative',''),args.get('width',1024),args.get('height',1024),
+                size = 512 if chosen == comfy_tools.CHECKPOINT_NAME else 1024
+                spec=comfy_tools.plan(args['prompt'],args.get('negative',''),args.get('width',size),args.get('height',size),
                     args.get('steps',28),args.get('cfg',6.0),args.get('sampler','dpmpp_2m'),args.get('scheduler','karras'),
                     args.get('seed'),args.get('batch',1),chosen)
                 saved=comfy_tools.workflows()
@@ -1702,6 +1737,24 @@ class AgentRuntime:
                 raise ValueError('The task workspace or OpenCode folder changed after review. Propose it again.')
             return opencode_tools.delegate(program,args['task'],Path(args['cwd']),args.get('model',''),
                 args.get('timeout_seconds',opencode_tools.DEFAULT_TIMEOUT_SECONDS),cancel_event)
+        if tool=='comfy.install':
+            import comfy_tools
+            if bindings.get('cancel'):
+                return comfy_tools.install_cancel()
+            if bindings.get('already'):
+                return {'ok':True,'already':True,'roots':comfy_tools.installed_roots(),
+                        'note':'A ComfyUI portable with a checkpoint is already on this PC; nothing was downloaded. Use comfy.start, then image.generate.'}
+            # The plan is re-read at execution, not trusted from review: disk state can change while
+            # the step waited for approval, and install_start refuses itself on the fresh plan.
+            state=comfy_tools.install_start(reviewed=bindings['plan'])
+            if state.get('phase') in ('refused','failed','cancelled'):
+                raise ValueError('The ComfyUI install stopped: '+(state.get('error') or ' '.join(state.get('problems') or [])))
+            return {'ok':True,'phase':state.get('phase'),'percent':state.get('percent'),
+                    'downloaded_bytes':state.get('downloaded_bytes'),'total_bytes':state.get('total_bytes'),
+                    'roots':state.get('roots') or [],
+                    'note':state.get('message') or ('ComfyUI setup is running in the background; call this tool again to see its progress.'
+                          if state.get('phase') in ('downloading','unpacking','checkpoint')
+                          else 'ComfyUI is ready. Use comfy.start, then image.generate.')}
         if tool=='comfy.workflows':
             import comfy_tools
             if str(comfy_tools.workflow_folder() or '')!=bindings.get('folder'):
@@ -2403,7 +2456,7 @@ class AgentRuntime:
         if CV_REQUEST.search(run['goal']):
             instruction+=' For a resume/CV improvement task: first list the selected workspace, then read the resume file (and any supplied job description). After reviewing its actual contents, create a polished new .docx with files.write; never overwrite the original. Preserve all factual details exactly and do not invent names, degrees, employers, dates, skills, duties, results or metrics. Improve wording, organization and readability, and use a clear professional layout. If key details are missing, mark them as questions/placeholders rather than guessing. '
         if IMAGE_CREATION_REQUEST.search(run['goal']):
-            instruction+=' For a picture the user wants drawn rather than found, use the ComfyUI on this PC: comfy.status first to see whether it answers and which checkpoints it has, comfy.start if nothing answers and an install was found, then image.generate with one checkpoint copied exactly from that list, a prompt describing the scene and style, and timeout_seconds of 600-900 because a full-size image takes minutes and always stops for the user to approve. Report the saved file path from its result; never say an image exists before that result arrives. '
+            instruction+=' For a picture the user wants drawn rather than found, use the ComfyUI on this PC: if image.generate is unavailable, propose comfy.install first. If downloading, report progress and wait for setup to finish. When ready or already installed, use comfy.status to see whether it answers and which checkpoints it has, comfy.start if nothing answers and an install was found, then image.generate with one checkpoint copied exactly from that list, a prompt describing the scene and style, and timeout_seconds of 600-900 because a full-size image takes minutes and always stops for the user to approve. Report the saved file path from its result; never say an image exists before that result arrives. '
         if annotation_only(current_request):
             context['tools']=self._planner_tools('computer.annotate')
             context['tools']=[item for item in context['tools'] if item['name']=='computer.annotate']

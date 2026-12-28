@@ -45,7 +45,7 @@ def validate(provider,model='',endpoint='',vision=None):
     if vision is not None and type(vision) is not bool:raise ValueError('Choose whether this model supports images.')
     return base,model,default_vision if vision is None else vision
 
-def request(provider,model,key,messages,endpoint='',vision=False,summarizing=False,planning=False,*,max_tokens=None,timeout_seconds=45):
+def request(provider,model,key,messages,endpoint='',vision=False,summarizing=False,planning=False,*,max_tokens=None,timeout_seconds=45,spoken_limit=None):
     if not key:raise ValueError(f'No API key saved for {provider}. Add it in Settings > AI.')
     base,model,_=validate(provider,model,endpoint,vision)
     if any(m.get('images') for m in messages) and not vision:
@@ -62,6 +62,7 @@ def request(provider,model,key,messages,endpoint='',vision=False,summarizing=Fal
             parts += [{'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+image}} for image in message.get('images',[])]
         converted.append({'role':message['role'],'content':parts if provider=='anthropic' or message.get('images') else message['content']})
     limit=4096 if planning else (2048 if summarizing else 1024)
+    if spoken_limit is not None and not (planning or summarizing):limit=min(limit, max(64, int(spoken_limit)))
     if max_tokens is not None and not planning:limit=max(32,min(512,int(max_tokens)))
     # Strata's engine spends part of every reply on reasoning, so a tiny budget
     # would come back empty; give it headroom like the planning path has.

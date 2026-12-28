@@ -3382,16 +3382,17 @@ function installComfyInstaller(host, plan) {
     box.append(button, status);
     host.append(box);
     let timer = null, phase = 'idle';
-    const running = () => ['downloading', 'unpacking'].includes(phase);
+    const running = () => ['downloading', 'unpacking', 'checkpoint'].includes(phase);
     const stop = () => { if (timer) clearInterval(timer); timer = null; };
     const draw = state => {
         phase = state.phase;
         const text = {
             idle: 'Sakura can install the official ComfyUI portable here.',
             downloading: 'Downloading ' + state.percent + '%.',
-            unpacking: 'Downloaded; unpacking it now.',
-            ready: 'ComfyUI is installed in ' + ((state.result || {}).path || plan.target) + '. Ask for the picture again.',
-            installed: 'ComfyUI is already on this PC. Ask for the picture again.',
+            unpacking: 'Downloaded. Unpacking now.',
+            checkpoint: 'Downloading image model ' + state.percent + '%.',
+            ready: 'ComfyUI is installed in ' + ((state.result || {}).path || plan.target) + '. Review your image task in Agent mode.',
+            installed: 'ComfyUI is already on this PC. Review your image task in Agent mode.',
             refused: 'Sakura will not install it here: ' + state.error,
             cancelled: state.error,
             failed: 'It did not finish: ' + state.error

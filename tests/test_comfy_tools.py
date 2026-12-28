@@ -151,6 +151,19 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(self.status.stop)
         self.addCleanup(self.listing.stop)
 
+    def test_fallback_keeps_default_output_after_approval(self):
+        self.checkpoints.clear()
+        action = self.runtime._prepare(self.run, 'image.generate', {'prompt': 'a pear'})
+        with patch('gemini_images.generate', return_value=[]) as draw:
+            self.assertEqual(self.runtime._execute(action, self.run)['engine'], 'gemini')
+            self.assertEqual(draw.call_args.args[4], self.root / 'images/sakura-gemini.png')
+
+    def test_stock_sd15_is_selected_when_it_is_the_only_model(self):
+        self.checkpoints[:] = [cf.CHECKPOINT_NAME]
+        action = self.runtime._prepare(self.run, 'image.generate', {'prompt': 'an orange'})
+        self.assertEqual(action['preview']['checkpoint'], cf.CHECKPOINT_NAME)
+        self.assertEqual(action['preview']['width'], 512)
+
     def test_the_reviewer_sees_the_exact_prompt_size_and_checkpoint(self):
         action = self.runtime._prepare(self.run, 'image.generate',
                                       {'prompt': 'a fox spirit under snow', 'checkpoint': self.checkpoints[0],
@@ -281,6 +294,148 @@ class StartTests(unittest.TestCase):
             launch.assert_not_called()
 
 
+class CheckpointTests(unittest.TestCase):
+    """The installer must leave a fresh install able to draw without the user choosing a model."""
+
+    def test_a_user_checkpoint_is_never_replaced_or_duplicated(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ckpt = root / 'ComfyUI' / 'models' / 'checkpoints'
+            ckpt.mkdir(parents=True)
+            (ckpt / 'my-own-model.safetensors').write_bytes(b'mine')
+            self.assertFalse(cf.checkpoint_state(str(root))['needed'])
+            with patch.object(cf, '_download') as download:
+                result = cf.ensure_checkpoint(str(root))
+            self.assertTrue(result['already'])
+            download.assert_not_called()
+
+    def test_an_empty_folder_draws_the_pinned_default_and_never_leaves_a_half_file(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / 'install'
+            with patch.object(cf, '_download') as download:
+                def fake(url, expected, dest, on_progress=None, cancel_event=None):
+                    self.assertEqual(url, cf.CHECKPOINT_URL)
+                    self.assertEqual(expected, cf.CHECKPOINT_BYTES)
+                    dest.write_bytes(b'weights')
+                download.side_effect = fake
+                result = cf.ensure_checkpoint(str(root))
+            final = Path(result['path'])
+            self.assertFalse(result['already'])
+            self.assertTrue(final.is_file())
+            self.assertFalse(final.with_name(cf.CHECKPOINT_NAME + '.download').exists())
+
+    def test_a_half_downloaded_checkpoint_still_counts_as_missing(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ckpt = root / 'ComfyUI' / 'models' / 'checkpoints'
+            ckpt.mkdir(parents=True)
+            (ckpt / (cf.CHECKPOINT_NAME + '.download')).write_bytes(b'partial')
+            state = cf.checkpoint_state(str(root))
+            self.assertTrue(state['needed'])
+            self.assertEqual(state['models'], [])
+            self.assertEqual(state['partial_bytes'], len(b'partial'))
+
+    def test_a_portable_without_a_checkpoint_only_reports_the_checkpoint_cost(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / 'ComfyUI_windows_portable'
+            (root / 'python_embeded').mkdir(parents=True)
+            (root / 'python_embeded' / 'python.exe').write_bytes(b'x')
+            (root / 'ComfyUI').mkdir()
+            (root / 'ComfyUI' / 'main.py').write_bytes(b'x')
+            with patch.object(cf, 'installed_roots', return_value=[str(root)]), \
+                 patch.object(cf, 'free_bytes', return_value=50_000_000_000):
+                plan = cf.install_plan(str(root))
+            self.assertFalse(plan['already'])
+            self.assertTrue(plan.get('partial'))
+            self.assertEqual(plan['bytes'], cf.CHECKPOINT_BYTES)
+            self.assertTrue(plan['ok'])
+            ckpt = root / 'ComfyUI' / 'models' / 'checkpoints'
+            ckpt.mkdir(parents=True)
+            (ckpt / 'mine.safetensors').write_bytes(b'x')
+            with patch.object(cf, 'installed_roots', return_value=[str(root)]), \
+                 patch.object(cf, 'free_bytes', return_value=50_000_000_000):
+                done = cf.install_plan(str(root))
+            self.assertTrue(done['already'])
+
+    def test_an_installed_portable_gains_only_its_missing_checkpoint(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(cf, 'installed_roots', return_value=[str(root)]), \
+                 patch.object(cf, 'ensure_checkpoint', return_value={'ok': True, 'already': False}) as ensure:
+                result = cf.install(str(root))
+            self.assertTrue(result['already'])
+            ensure.assert_called_once_with(str(root), None, None)
+            ckpt = root / 'ComfyUI' / 'models' / 'checkpoints'
+            ckpt.mkdir(parents=True)
+            (ckpt / 'mine.safetensors').write_bytes(b'x')
+            with patch.object(cf, 'installed_roots', return_value=[str(root)]), \
+                 patch.object(cf, 'ensure_checkpoint') as ensure:
+                result = cf.install(str(root))
+            ensure.assert_not_called()
+            self.assertTrue(result['already'])
+
+
+class InstallToolTests(unittest.TestCase):
+    """comfy.install is the only ComfyUI tool a PC with nothing can still be offered."""
+
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.runtime = AgentRuntime(Connections(self.root / 'connections.json'))
+        self.run = self.runtime.new_run('Set up ComfyUI', str(self.root))
+
+    def test_the_installer_is_offered_even_when_no_comfyui_is_here(self):
+        with patch.object(cf, 'available', return_value=False):
+            names = {item['name'] for item in self.runtime.catalog()}
+        self.assertIn('comfy.install', names)
+        self.assertNotIn('image.generate', names)
+        self.assertNotIn('comfy.start', names)
+        self.assertNotIn('comfy.status', names)
+        self.assertNotIn('comfy.install', AUTO_RUN_TOOLS)
+
+    def test_the_install_step_shows_its_cost_then_runs_the_download_in_the_background(self):
+        plan = {'already': False, 'partial': True, 'ok': True, 'url': cf.CHECKPOINT_URL,
+                'bytes': cf.CHECKPOINT_BYTES, 'target': str(self.root), 'note': 'only the checkpoint',
+                'checkpoint': {'needed': True}}
+        with patch.object(cf, 'install_plan', return_value=plan):
+            action = self.runtime._prepare(self.run, 'comfy.install', {})
+        self.assertIn('Download and set up ComfyUI', action['preview']['operation'])
+        self.assertFalse(self.runtime._auto_allowed(action))
+        state = {'phase': 'downloading', 'percent': 12.5, 'downloaded_bytes': 266_587_095,
+                 'total_bytes': cf.CHECKPOINT_BYTES, 'roots': [], 'message': ''}
+        with patch.object(cf, 'install_start', return_value=state):
+            result = self.runtime._execute(action, self.run)
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['phase'], 'downloading')
+        self.assertIn('call this tool again', result['note'])
+
+    def test_a_plan_the_installer_would_refuse_never_reaches_approval(self):
+        plan = {'already': False, 'ok': False, 'problems': ['Only 3.0 GB is free; this needs about 12 GB.'],
+                'target': str(self.root)}
+        with patch.object(cf, 'install_plan', return_value=plan):
+            with self.assertRaisesRegex(ValueError, 'needs about 12 GB'):
+                self.runtime._prepare(self.run, 'comfy.install', {})
+
+    def test_an_existing_install_is_reported_without_downloading_anything(self):
+        plan = {'already': True, 'roots': [str(self.root)], 'target': str(self.root),
+                'checkpoint': {'needed': False, 'models': ['mine.safetensors']}}
+        with patch.object(cf, 'install_plan', return_value=plan):
+            action = self.runtime._prepare(self.run, 'comfy.install', {})
+        self.assertTrue(action['bindings'].get('already'))
+        with patch.object(cf, 'install_start') as start:
+            result = self.runtime._execute(action, self.run)
+        start.assert_not_called()
+        self.assertTrue(result['already'])
+
+    def test_cancel_stops_the_download_and_keeps_the_partial_file(self):
+        action = self.runtime._prepare(self.run, 'comfy.install', {'cancel': True})
+        with patch.object(cf, 'install_cancel', return_value={'phase': 'cancelled'}) as cancel:
+            result = self.runtime._execute(action, self.run)
+        cancel.assert_called_once()
+        self.assertEqual(result['phase'], 'cancelled')
+
+
 if __name__ == '__main__':
     unittest.main()
 
@@ -303,3 +458,81 @@ class LaunchTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BootstrapRegressionTests(unittest.TestCase):
+    def test_managed_install_after_restart_and_nested_model(self):
+        with TemporaryDirectory() as home, patch.dict(os.environ, {'LOCALAPPDATA': home, 'SAKURA_COMFY_DIR': '', 'SAKURA_COMFY_URL': ''}):
+            root = Path(cf.default_target())
+            for path in (root / 'python_embeded/python.exe', root / 'ComfyUI/main.py'):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            self.assertEqual(cf.installed_roots()[0], str(root.resolve()))
+            self.assertFalse(cf.available())
+            with patch.object(cf, 'free_bytes', return_value=3_000_000_000) as disk:
+                plan = cf.install_plan('unrelated')
+                self.assertTrue(plan['partial'])
+                self.assertEqual(Path(plan['target']), root.resolve())
+                disk.assert_called_once_with(str(cf.checkpoint_folder(root.resolve())))
+            model = cf.checkpoint_folder(root) / 'favorites/mine.safetensors'
+            model.parent.mkdir(parents=True)
+            model.write_bytes(b'model')
+            self.assertTrue(cf.available())
+            self.assertTrue(cf.install_plan()['already'])
+
+    def test_resume_validates_bytes_even_when_the_partial_file_looks_complete(self):
+        import hashlib
+        with TemporaryDirectory() as home, patch.dict(cf.DOWNLOAD_HASHES, {'fixture': hashlib.sha256(b'abcdef').hexdigest()}):
+            part = Path(home) / 'model.download'
+            part.write_bytes(b'abc')
+            response = Mock(status_code=206, headers={'Content-Range': 'bytes 3-5/6'}, ok=True)
+            response.iter_content.return_value = [b'def']
+            with patch.object(cf.requests, 'get', return_value=response) as fetch:
+                cf._download('fixture', 6, part)
+                self.assertEqual(fetch.call_args.kwargs['headers'], {'Range': 'bytes=3-'})
+                self.assertEqual(part.read_bytes(), b'abcdef')
+                part.write_bytes(b'broken')
+                with self.assertRaisesRegex(cf.ComfyError, 'integrity'):
+                    cf._download('fixture', 6, part)
+                self.assertFalse(part.exists())
+                self.assertEqual(fetch.call_count, 1)
+
+    def test_setup_failure_or_cancel_does_not_leave_a_running_worker(self):
+        with patch.object(cf, '_INSTALL', {'phase': 'checkpoint'}), patch.object(cf, '_INSTALL_CANCEL', cf.threading.Event()):
+            with patch.object(cf, 'install', side_effect=cf.requests.Timeout('network')):
+                cf._install_worker('root', 'file')
+                self.assertEqual(cf.install_state()['phase'], 'failed')
+            cf.install_report(1, 5, 'checkpoint')
+            cf.install_cancel()
+            with patch.object(cf, 'install', side_effect=cf.ComfyError('stopped')):
+                cf._install_worker('root', 'file')
+                self.assertEqual(cf.install_state()['phase'], 'cancelled')
+
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows portable uses Windows tar')
+    def test_first_install_downloads_both_then_reuses_the_managed_copy(self):
+        import hashlib
+        import io
+        import zipfile
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, 'w') as z:
+            z.writestr(cf.PORTABLE_FOLDER + '/python_embeded/python.exe', b'fixture')
+            z.writestr(cf.PORTABLE_FOLDER + '/ComfyUI/main.py', b'fixture')
+        files = {cf.PORTABLE_URL: bundle.getvalue(), cf.CHECKPOINT_URL: b'weights'}
+        def response(url, **kwargs):
+            result = Mock(ok=True)
+            result.iter_content.return_value = [files[url]]
+            return result
+        with TemporaryDirectory() as home, patch.dict(os.environ, {'LOCALAPPDATA': home, 'SAKURA_COMFY_DIR': ''}), \
+             patch.object(cf, 'installed_roots', side_effect=lambda: [cf.default_target()] if Path(cf.default_target()).exists() else []), \
+             patch.object(cf, 'free_bytes', return_value=cf.MIN_FREE_BYTES), \
+             patch.object(cf, 'PORTABLE_BYTES', len(files[cf.PORTABLE_URL])), patch.object(cf, 'CHECKPOINT_BYTES', 7), \
+             patch.dict(cf.DOWNLOAD_HASHES, {k:hashlib.sha256(v).hexdigest() for k,v in files.items()}), \
+             patch.object(cf.requests, 'get', side_effect=response) as get:
+            phases = []
+            self.assertEqual(cf.install_plan()['bytes'], sum(map(len, files.values())))
+            installed = cf.install(on_phase=phases.append)
+            self.assertEqual(phases, ['unpacking', 'checkpoint'])
+            self.assertEqual(Path(installed['checkpoint']['path']).read_bytes(), b'weights')
+            self.assertTrue(cf.install()['already'])
+            self.assertEqual(get.call_count, 2)

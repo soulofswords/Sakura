@@ -39,6 +39,21 @@ class ReleasePayloadTests(unittest.TestCase):
         self.assertIn('Sakura/static/model-library-preview.html',referenced)
         self.assertEqual(sorted(referenced-packaged),[])
 
+    def test_project_runner_and_notices_ship_on_fresh_installs(self):
+        builder = load('agent_payload', 'tools/build-installers.py')
+        files = {name: path for path, name in builder.agent_files()}
+        for name in ('sakura-project.cjs', 'sakura-project-LICENSE.txt', 'MiniSkydive-LICENSE.txt'):
+            self.assertGreater(files['Sakura/' + name].stat().st_size, 0)
+
+    def test_studio_fonts_ship_with_licenses(self):
+        builder = load('studio_fonts', 'tools/build-installers.py')
+        packaged = {name: path for path, name in builder.static_files()}
+        for family in ('dm-sans', 'bricolage-grotesque'):
+            for suffix in ('.woff2', '-OFL.txt'):
+                name = 'Sakura/static/fonts/' + family + suffix
+                self.assertTrue(name in packaged, name)
+                self.assertGreater(packaged[name].stat().st_size, 0)
+
     def test_real_packaging_rejects_missing_voice_assets(self):
         builder=load('missing_voice_builder','tools/build-installers.py')
         with patch.dict('kokoro_speech.ASSETS',{'missing-ci-test.bin':(1,'invalid')},clear=True):

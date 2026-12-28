@@ -81,8 +81,76 @@ def test_teacher_chat_endpoint_creates_bridge_response_not_hallucinated_claim(tm
         assert result['agent_task']['id']=='test-id';handle.assert_called_once();ordinary.assert_not_called()
 
 
+def test_image_request_without_comfyui_starts_the_download_and_names_its_size(tmp_path):
+    runtime=runtime_at(tmp_path);bridge=TeacherAgentChat(runtime)
+    plan={'already':False,'ok':True,'target':str(tmp_path/'ComfyUI_windows_portable'),
+          'bytes':2_054_382_457,'note':'about 2 GB plus a checkpoint'}
+    with patch('comfy_tools.available',return_value=False), \
+         patch('comfy_tools.install_plan',return_value=plan), \
+         patch('comfy_tools.install_start',return_value={'phase':'downloading'}) as start:
+        result=bridge.image_request('Draw me a picture of Japan with stunning scenery',{'conversation_mode':'teacher'},Mock(),{})
+    assert result is not None
+    assert 'setting up ComfyUI' in result['reply']
+    assert '2 GB' in result['reply']
+    assert result['comfy_install']==plan
+    start.assert_called_once()
+
+
+def test_image_request_when_the_portable_is_there_only_fetches_its_checkpoint(tmp_path):
+    runtime=runtime_at(tmp_path);bridge=TeacherAgentChat(runtime)
+    plan={'already':False,'partial':True,'ok':True,'target':str(tmp_path),'bytes':2_132_696_762,'note':''}
+    with patch('comfy_tools.available',return_value=False), \
+         patch('comfy_tools.install_plan',return_value=plan), \
+         patch('comfy_tools.install_start',return_value={'phase':'checkpoint'}) as start:
+        result=bridge.image_request('Draw me a picture of a fox',{'conversation_mode':'teacher'},Mock(),{})
+    assert 'checkpoint' in result['reply']
+    assert '2.1 GB' in result['reply']
+    start.assert_called_once()
+
+
+def test_image_request_reports_a_refused_install_instead_of_downloading(tmp_path):
+    runtime=runtime_at(tmp_path);bridge=TeacherAgentChat(runtime)
+    plan={'already':False,'ok':False,'problems':['Only 3.0 GB is free near C:\\Users\\x; this needs about 12 GB.'],'target':str(tmp_path)}
+    with patch('comfy_tools.available',return_value=False), \
+         patch('comfy_tools.install_plan',return_value=plan), \
+         patch('comfy_tools.install_start') as start:
+        result=bridge.image_request('Draw me a picture of a fox',{'conversation_mode':'teacher'},Mock(),{})
+    assert 'cannot install' in result['reply']
+    assert 'Nothing has run' in result['reply']
+    start.assert_not_called()
+
+
 def test_companion_approval_denies_friend_and_requires_real_pending_task():
     import asyncio,app
     with patch.object(app,'get_settings',return_value={'conversation_mode':'friend'}),patch('teacher_agent_chat.teacher_agent_chat.decide') as decide:
         result=asyncio.run(app.companion_agent_decide('test',{'action':'x','approved':True}))
         assert result.status_code==409;decide.assert_not_called()
+
+
+def test_install_continues_original_image_once_and_keeps_review(tmp_path):
+    runtime=runtime_at(tmp_path)
+    bridge=TeacherAgentChat(runtime)
+    prompt='Draw me a picture of a fox'
+    model=Mock()
+    with patch('comfy_tools.available',return_value=False), patch('comfy_tools.install_plan',return_value={'ok':True}), patch('comfy_tools.install_start',return_value={'phase':'checkpoint'}), patch('comfy_tools.install_state',return_value={'phase':'ready'}), patch.object(runtime,'plan') as plan:
+        reply=bridge.image_request(prompt,{},model,{})
+        identifier=reply['agent_task']['id']
+        bridge.jobs[identifier]['thread'].join(3)
+        assert runtime.state(identifier)['goal']==prompt
+        plan.assert_called_once_with(identifier,model)
+
+
+def test_phone_cannot_start_a_local_download(tmp_path):
+    bridge=TeacherAgentChat(runtime_at(tmp_path))
+    with patch('comfy_tools.available',return_value=False), patch('comfy_tools.install_start') as start:
+        result=bridge.image_request('Draw me a picture of a fox',{'computer_control_enabled':True,'phone_system_access_enabled':True},Mock(),{'phone':True})
+        assert 'Settings' in result['reply']
+        start.assert_not_called()
+
+
+def test_discussion_is_not_an_install_request(tmp_path):
+    bridge=TeacherAgentChat(runtime_at(tmp_path))
+    with patch('comfy_tools.available',return_value=False), patch('comfy_tools.install_start') as start:
+        for text in ('How do I generate an image?', 'Do not draw a picture of a fox'):
+            assert bridge.image_request(text,{},Mock(),{}) is None
+        start.assert_not_called()

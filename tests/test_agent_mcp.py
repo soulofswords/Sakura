@@ -31,7 +31,11 @@ class RealMCPTests(unittest.TestCase):
         process=subprocess.Popen([sys.executable,str(FIXTURE),'http',str(port)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW if sys.platform=='win32' else 0)
         try:
             ready=False
-            for _ in range(60):
+            # Allow for cold imports on a busy build drive, but fail immediately on exit.
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    self.fail(f'MCP fixture exited before listening (exit {process.returncode})')
                 try:
                     with socket.create_connection(('127.0.0.1',port),timeout=.1):ready=True;break
                 except OSError:time.sleep(.1)

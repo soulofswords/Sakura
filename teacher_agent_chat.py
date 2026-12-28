@@ -14,8 +14,19 @@ class TeacherAgentChat:
         from companion_task_control import CompanionTaskControls
         self.controls=CompanionTaskControls(self)
 
-    def _worker(self,identifier,model,decision=None,resume=False):
+    def _worker(self,identifier,model,decision=None,resume=False,wait_for_install=False):
         try:
+            if wait_for_install:
+                import comfy_tools
+                while True:
+                    state = comfy_tools.install_state()
+                    if self.agent.state(identifier)['status'] != 'ready':
+                        return
+                    if state['phase'] in ('ready', 'installed'):
+                        break
+                    if state['phase'] not in ('downloading', 'unpacking', 'checkpoint'):
+                        raise ValueError(state.get('error') or 'Image setup stopped. Retry from Settings.')
+                    time.sleep(1)
             if decision:
                 action,approved,expected=decision
                 result=self.agent.decide(action,approved,expected_digest=expected)
@@ -31,11 +42,11 @@ class TeacherAgentChat:
         finally:
             with self.lock:self.jobs[identifier]['running']=False
 
-    def launch(self,identifier,model,decision=None,resume=False):
+    def launch(self,identifier,model,decision=None,resume=False,wait_for_install=False):
         with self.lock:
             if identifier in self.jobs and self.jobs[identifier]['running']:raise ValueError('This task is still planning or running.')
             self.jobs[identifier]={'running':True,'error':''}
-            thread=threading.Thread(target=self._worker,args=(identifier,model,decision,resume),daemon=True,name='SakuraTeacherTask')
+            thread=threading.Thread(target=self._worker,args=(identifier,model,decision,resume,wait_for_install),daemon=True,name='SakuraTeacherTask')
             self.jobs[identifier]['thread']=thread;thread.start()
         return self.status(identifier)
 
@@ -211,23 +222,30 @@ class TeacherAgentChat:
 
         The GPU step is never auto-approved, so the task can be created in Friend mode too, not only
         Teacher mode, without running anything: the user still clicks Approve on comfy.start and image.generate.
+        With no ComfyUI on the PC the download starts by itself, because asking for a picture is the
+        consent for the ~4 GB it needs; the reply names the size and the Install panel can still stop it.
         """
         if model is None or getattr(model,'tracking_only',False) is True or not IMAGE_CREATION_REQUEST.search(text):return None
         if payload.get('phone') and not (cfg.get('computer_control_enabled') and cfg.get('phone_system_access_enabled')):
             return {'reply':'Enable computer access and phone system access on the PC before creating a PC Agent task from the phone. Nothing has run.','audio':None}
         import comfy_tools
+        setup = None
         if not comfy_tools.available():
+            # Discussing how to draw, or quoting a prompt, must not start a multi-GB download.
+            if not re.match(r"^\s*(?:(?:hey\s+)?sakura[,!\s]+)?(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:generate|create|draw|make|design|render)\b", text, re.I):
+                return None
+            if payload.get('phone'):
+                return {'reply': 'Finish ComfyUI setup in Settings on the PC before requesting a picture from the phone.', 'audio': None}
             plan = comfy_tools.install_plan()
-            if not plan['ok']:
-                return {'reply': 'I can draw that with the ComfyUI on this PC, but nothing is installed here yet and '
+            if not plan.get('already') and not plan['ok']:
+                return {'reply': 'I cannot finish image setup. '
                                  'Sakura cannot install it in this folder: ' + ' '.join(plan['problems']) +
                                  '. Nothing has run.', 'audio': None}
-            return {'reply': 'I can draw that with the ComfyUI on this PC, but ComfyUI is not installed here yet, so '
-                             'nothing has run. Sakura can install the official portable build for you: about ' +
-                             str(round(plan['bytes'] / 1e9, 1)) + ' GB to download and roughly 7 GB on disk at ' +
-                             plan['target'] + '. It still needs a checkpoint of its own before it can draw. Use the '
-                             'Install button below, and ask again once it says ready.',
-                    'comfy_install': plan, 'audio': None}
+            state = comfy_tools.install_start()
+            if state.get('phase') in ('refused', 'failed', 'cancelled'):
+                return {'reply': 'ComfyUI setup stopped. ' + (state.get('error') or ' '.join(state.get('problems') or [])), 'audio': None}
+            if state.get('phase') not in ('installed', 'ready'):
+                setup = plan
         images_dir=self.agent.store_path.parent/'generated-images'
         try:images_dir.mkdir(parents=True,exist_ok=True)
         except OSError as error:return {'reply':'I could not make a folder for the image: '+str(error)[:200],'audio':None}
@@ -236,8 +254,13 @@ class TeacherAgentChat:
             run=self.agent.new_run(text,str(images_dir),True)
             self.controls.select(run['id'],channel)
             with self.lock:self.pending.pop(channel,None)
-            self.launch(run['id'],model)
-            return {'reply':'I started an image task using the ComfyUI on this PC. Approve the GPU step below to draw it; the finished picture is saved in '+str(images_dir)+'.','agent_task':{'id':run['id']},'audio':None}
+            self.launch(run['id'],model,wait_for_install=bool(setup))
+            if setup:
+                what = 'the 2.1 GB default checkpoint' if setup.get('partial') else 'the 2 GB portable and its 2.1 GB default checkpoint'
+                return {'reply': 'I am setting up ComfyUI with ' + what + '. You can cancel in Settings. '
+                        'I will continue this image task when setup finishes. Review the GPU step before drawing.',
+                        'comfy_install': setup, 'agent_task': {'id': run['id']}, 'audio': None}
+            return {'reply':'I started an image task using the ComfyUI on this PC. Open the task in Agent to review the GPU step; the finished picture is saved in '+str(images_dir)+'.','agent_task':{'id':run['id']},'audio':None}
         except (ValueError,OSError) as error:return {'reply':'I could not start that image: '+str(error)[:300],'audio':None}
 
 

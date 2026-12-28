@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
-VERSION='3.1.0'
+DEFAULT_VERSION='3.2.0'
+VERSION=DEFAULT_VERSION
 try:
     metadata=json.loads((ROOT/'product.json').read_text(encoding='utf-8'))
     EDITION=metadata.get('edition','combined')

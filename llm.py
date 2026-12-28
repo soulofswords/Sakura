@@ -3,6 +3,8 @@
 """
 import json
 import threading
+from contextvars import ContextVar
+
 import re
 import time
 import copy
@@ -39,6 +41,23 @@ def camera_context_turns(value):
     return [{'question': turn['question'][:500], 'answer': turn['answer'][:500]}
             for turn in value[-3:] if isinstance(turn, dict)
             and isinstance(turn.get('question'), str) and isinstance(turn.get('answer'), str)]
+
+
+# A profile belongs to one request, even when a separate dialogue provider handles it.
+_reply_profile = ContextVar("sakura_reply_profile", default="normal")
+
+
+def reply_profile(text):
+    clean = " ".join(text.casefold().split()).strip(" !?.。！？")
+    if re.fullmatch(r"(?:hi|hello|hey|thanks|thank you|good (?:morning|night|evening)|how are you|what's up|nice|great|こんにちは|ありがとう|नमस्ते|धन्यवाद)(?: sakura)?", clean):
+        return "quick"
+    if len(clean) >= 450 or re.search(r"\b(?:compare|analy[sz]e|diagnose|debug|trade[ -]?offs?|step by step|explain why|in detail|root cause|pros and cons|design a plan)\b|比較して|詳しく|विस्तार से|तुलना", clean):
+        return "deep"
+    return "normal"
+
+
+def spoken_budget(default):
+    return {"quick": min(default, 80), "deep": max(default, 512)}.get(_reply_profile.get(), default)
 
 
 class LLM:
@@ -612,6 +631,8 @@ class LLM:
                          for image in message.get('images', []))
             contents.append({'role': 'model' if message['role'] == 'assistant' else 'user', 'parts': parts})
         generation_config = {'temperature': 0.1 if summarizing else 0.7, 'maxOutputTokens': 4096}
+        if _reply_profile.get() == 'quick' and not summarizing and not planning:
+            generation_config['maxOutputTokens'] = 256
         role_tokens = getattr(self, '_companion_role_tokens', None)
         if role_tokens is not None and not planning:
             generation_config.update(maxOutputTokens=max(32, min(512, int(role_tokens))), responseMimeType='application/json')
@@ -626,7 +647,7 @@ class LLM:
             # alias can move to models which support low but not minimal.
             if gemini_model in ('gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'):
                 generation_config['thinkingConfig'] = {'thinkingLevel': 'minimal'}
-        elif gemini_model.startswith('gemini-2.5-flash') and not planning:
+        elif gemini_model.startswith('gemini-2.5-flash') and not planning and _reply_profile.get() != 'deep':
             generation_config['thinkingConfig'] = {'thinkingBudget': 0}
         attempts = 3 if summarizing else 2
         if role_tokens is not None: attempts = 1
@@ -978,6 +999,8 @@ class LLM:
             role_options = ({'max_tokens': self._companion_role_tokens,
                              'timeout_seconds': self._companion_role_timeout}
                             if hasattr(self, '_companion_role_tokens') else {})
+            if not role_options and not (planning or structured or summarizing) and _reply_profile.get() == 'quick':
+                role_options['spoken_limit'] = 160
             return request(provider,cloud[0],cloud[1],messages,cloud[2],cloud[3],summarizing,planning,**role_options)
         base_url, local_model, context, fallback, timeout = local
         has_images = any(message.get('images') for message in messages)
@@ -1000,7 +1023,7 @@ class LLM:
             options={};reserve=1024 if planning else 2048
             if spoken:
                 language=getattr(self,'reply_language','English')
-                cap=384 if language in ('Hindi','Hinglish') else 192
+                cap=spoken_budget(384 if language in ('Hindi','Hinglish') else 192)
                 if hasattr(self,'_companion_role_tokens'):
                     cap=max(32,min(512,int(self._companion_role_tokens)))
                 reserve=cap
@@ -1065,6 +1088,8 @@ class LLM:
                 or hasattr(self, '_companion_role_tokens')):
             from native_chat_prompt import compact_chat_messages
             messages = compact_chat_messages(messages)
+            options = request_payload['options']
+            options['num_predict'] = spoken_budget(options['num_predict'])
             # Reuse the stable spoken instructions in the model KV cache. Leave
             # evidence, memory, language overrides and dialogue in their original order.
             if messages and messages[0].get('role') == 'system':
@@ -2005,7 +2030,22 @@ class LLM:
                     # Saved identity is an app fact, not a creative generation task.
                     reply=safe_smalltalk(user_message,self.vtuber_name if cohost else self.assistant_name,getattr(self,'reply_language','English'),cohost)
                 else:
-                    reply = self._request(messages, model=self.vision_model) if screen_image or camera_image or has_file_images else self._request(messages)
+                    if screen_image or camera_image or has_file_images:
+                        reply = self._request(messages, model=self.vision_model)
+                    elif cohost or attachments or agent_task or getattr(self, 'agent_surface', False) or screen_text or observation_context:
+                        reply = self._request(messages)
+                    else:
+                        profile = reply_profile(user_message)
+                        turn = messages
+                        if profile != 'normal':
+                            instruction = ('Give a single natural sentence. No recap or filler.' if profile == 'quick' else
+                                'Give the conclusion first. Check assumptions, distinguish evidence from guesses and explain the key steps. Use more than three sentences when necessary.')
+                            turn = [*messages[:-1], {'role': 'system', 'content': instruction}, messages[-1]]
+                        token = _reply_profile.set(profile)
+                        try:
+                            reply = self._request(turn)
+                        finally:
+                            _reply_profile.reset(token)
                 from factual_grounding import unsupported_action_claim, unwarranted_capability_denial, invented_setting_state
                 if unsupported_action_claim(reply,user_message):reply=UNPERFORMED_ACTION_REPLY
                 reply=unwarranted_capability_denial(reply,user_message) or reply
