@@ -13,6 +13,7 @@ from agent_linkedin import linkedin
 from agent_calendar import google_calendar
 from agent_google import workspace_agent, verify_workspace_mcp
 from native_consent import confirm as native_confirm
+import strata_bridge
 
 
 def skill_selection(payload):
@@ -503,6 +504,15 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
     @router.post('/api/agent/local-ai/unload',dependencies=guard)
     async def local_ai_unload():
         await call(local_ai.unload);return local_ai.status()
+
+    @router.get('/api/agent/strata',dependencies=guard)
+    async def strata_state():return strata_bridge.status()
+
+    @router.post('/api/agent/strata/connect',dependencies=guard)
+    async def strata_connect():return await call(strata_bridge.connect)
+
+    @router.post('/api/agent/strata/disconnect',dependencies=guard)
+    async def strata_disconnect():return await call(strata_bridge.disconnect)
 
     @router.delete('/api/agent/local-ai/models/{identifier}',dependencies=guard)
     async def local_ai_remove(identifier:str,delete:bool=False):return await call(local_ai.remove,identifier,delete)

@@ -11,6 +11,7 @@ PROVIDERS={
     'xai':('https://api.x.ai/v1','',False),
     'deepseek':('https://api.deepseek.com','deepseek-flash',False),
     'compatible':('','',False),
+    'strata':('','',False),
 }
 
 
@@ -30,7 +31,7 @@ def validate(provider,model='',endpoint='',vision=None):
     if provider not in PROVIDERS:raise ValueError('Choose a supported cloud provider.')
     if not isinstance(model,str) or not isinstance(endpoint,str) or len(endpoint)>500:raise ValueError('Enter a valid model ID and API base URL.')
     base,default,default_vision=PROVIDERS[provider]
-    if provider=='compatible':
+    if provider in ('compatible','strata'):
         parsed=urlsplit(endpoint)
         # A proxy on this PC (FreeLLMAPI, LM Studio, Ollama's shim) speaks plain http on loopback;
         # requiring https there would rule out the one endpoint that never leaves the machine.
@@ -62,6 +63,9 @@ def request(provider,model,key,messages,endpoint='',vision=False,summarizing=Fal
         converted.append({'role':message['role'],'content':parts if provider=='anthropic' or message.get('images') else message['content']})
     limit=4096 if planning else (2048 if summarizing else 1024)
     if max_tokens is not None and not planning:limit=max(32,min(512,int(max_tokens)))
+    # Strata's engine spends part of every reply on reasoning, so a tiny budget
+    # would come back empty; give it headroom like the planning path has.
+    if provider=='strata':limit=max(limit,2048)
     if provider=='anthropic':
         route='/messages';headers={'x-api-key':key,'anthropic-version':'2023-06-01'}
         body={'model':model,'system':systems,'messages':converted,'max_tokens':limit}

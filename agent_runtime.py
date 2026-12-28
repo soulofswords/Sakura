@@ -1049,12 +1049,30 @@ class AgentRuntime:
         if tool=='image.generate':
             import comfy_tools
             from agent_permissions import directory_identity
+            url=''
+            available=[]
             try:
                 url=comfy_tools.base_url(args.get('base_url',''))
                 live=comfy_tools.status(url)
                 available=comfy_tools.checkpoints(url)
-            except ValueError as error:
-                raise ValueError('The step for image.generate was not accepted: '+str(error))from None
+            except Exception:
+                url=''; available=[]
+            if not available:
+                # ComfyUI on this PC cannot draw right now: fall back to the Gemini
+                # API. A Gemini failure is reported as this step's error, first.
+                target=self._path(run,args.get('path') or 'images/sakura-gemini.png',must_exist=False)
+                if target.suffix.lower()!='.png':raise ValueError('Save the generated image as a .png inside this task workspace.')
+                if target.exists():raise ValueError('The step for image.generate was not accepted: '+str(target)
+                    +' is already a file. Name a new path so nothing is overwritten.')
+                action['bindings'].update(workspace=directory_identity(run['workspace']),kind='gemini',path=str(target),
+                    prompt=args['prompt'],negative=args.get('negative',''),width=args.get('width',1024),
+                    height=args.get('height',1024),timeout_seconds=args.get('timeout_seconds',600))
+                action['preview'].update(operation='Draw with the Gemini image fallback',prompt=args['prompt'],
+                    negative=args.get('negative',''),width=args.get('width',1024),height=args.get('height',1024),
+                    path=str(target),
+                    note='ComfyUI on this PC is not usable for drawing right now, so this image goes through the Gemini API instead.',
+                    warning='Sends the prompt to the Gemini API with your stored Gemini key and writes one new .png inside this task workspace. A Gemini failure is reported as this step\'s error, first.')
+                return action
             chosen=str(args.get('checkpoint') or '').strip()
             if not available:
                 raise ValueError('The step for image.generate was not accepted: this ComfyUI has no checkpoint files in '
@@ -1718,6 +1736,24 @@ class AgentRuntime:
         if tool=='image.generate':
             import comfy_tools
             from agent_permissions import directory_identity
+            if bindings.get('kind')=='gemini':
+                import gemini_images
+                target=Path(bindings['path'])
+                if directory_identity(run['workspace'])!=bindings.get('workspace') or \
+                   str(self._path(run,args.get('path'),must_exist=False))!=bindings.get('path') or \
+                   args['prompt']!=bindings.get('prompt'):
+                    raise ValueError('The image settings or output path changed after review. Propose it again.')
+                if target.exists():raise ValueError(str(target)+' already exists. Propose a new output path.')
+                try:
+                    saved=gemini_images.generate(bindings.get('prompt') or args['prompt'],
+                        bindings.get('negative') or '',bindings.get('width') or 1024,
+                        bindings.get('height') or 1024,target,
+                        int(args.get('timeout_seconds') or bindings.get('timeout_seconds') or 600),cancel_event)
+                except ValueError as error:
+                    raise ValueError('Gemini image fallback failed: '+' '.join(str(error).split()))from None
+                return {'ok':True,'images':saved,'engine':'gemini',
+                        'note':'Drawn by the Gemini image fallback because ComfyUI on this PC could not draw; '
+                               'the file is in this task workspace.'}
             spec=dict(bindings.get('spec') or {})
             saved=str(bindings.get('workflow') or '')
             if directory_identity(run['workspace'])!=bindings.get('workspace') or \
