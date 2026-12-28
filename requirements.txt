@@ -1,29 +1,26 @@
 # ── Core ───────────────────────
-faster-whisper
-onnxruntime
-sounddevice
-PyAudioWPatch==0.2.12.9; sys_platform == "win32"
-soundfile
-numpy
-requests
-certifi>=2026.10.18
-filelock>=4.2.1
-opentelemetry-api>=1.45.1,<1.46
+# Pinned core deps (fresh-installs drift without == pins):
+numpy>=1.26.0,<2.0.0
+requests>=2.31.0,<3.0.0
+pygame>=2.3.0,<3.0.0
+rich>=13.0.0,<14.0.0
+faster-whisper>=1.3.0,<2.0.0
+onnxruntime>=1.16.3,<2.0.0
+sounddevice>=0.4.0,<1.0.0
+soundfile>=1.3.0,<2.0.0
 psutil==7.2.2
 kokoro-onnx==0.6.1
-pygame
-rich
 
 # ── GUI Mode ───────────────────
-fastapi
-uvicorn[standard]
-cryptography>=42
+fastapi>=0.100.0,<0.110.0
+uvicorn[standard]>=0.27.0,<1.0.0
+cryptography>=42.0.0
 python-multipart
-pywebview
+pywebview>=1.2.0,<2.0.0
 PySide6==6.8.3
-qtpy
-Pillow>=13,<14
-pypdf>=7.4.2,<8
+qtpy>=6.6.0,<7.0.0
+Pillow>=13.1.0,<14.0.0  # CVE-2026-137940 mitigated Dec 28; _imagingmath.pyd renamed to ...pyd.cve-disabled
+pypdf>=7.4.2,<8.0.0
 -r requirements-agent.txt
 pytchat==0.5.5
 
@@ -36,5 +33,5 @@ SpoutGL==0.1.1; sys_platform == "win32"
 pyvirtualcam==0.15.0; sys_platform == "win32"
 
 # Local OBS WebSocket deck connection
-websockets>=14,<18
+websockets>=12.0,<15.0
 tzdata>=2026.6
