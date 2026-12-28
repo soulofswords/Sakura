@@ -531,8 +531,15 @@ def launch_command(root, value=''):
     main = root / 'ComfyUI' / 'main.py'
     if not python.is_file() or not main.is_file():
         raise ComfyError('%s is not a ComfyUI portable folder: it needs python_embeded/python.exe and ComfyUI/main.py.' % root)
-    return {'cwd': str(root), 'command': '& "%s" -s "%s" --listen 127.0.0.1 --port %d' % (python, main, server_port(value)),
-            'note': 'ComfyUI holds the GPU while it runs. First generation loads the checkpoint and is the slow one.'}
+    # The portable's own fp16 bat enables the fp16_accumulation performance feature; when this
+    # install ships that bat, Sakura launches the same interpreter with the same feature instead
+    # of running the bat verbatim, because the bat also opens ComfyUI's web UI and pauses.
+    fp16 = (root / 'run_nvidia_gpu_fast_fp16_accumulation.bat').is_file()
+    flags = ' --fast fp16_accumulation' if fp16 else ''
+    return {'cwd': str(root),
+            'command': '& "%s" -s "%s"%s --listen 127.0.0.1 --port %d' % (python, main, flags, server_port(value)),
+            'note': 'ComfyUI holds the GPU while it runs. First generation loads the checkpoint and is the slow one.'
+            + (' fp16 accumulation is on, the same feature the portable fp16 bat enables.' if fp16 else '')}
 
 
 def installed_roots():

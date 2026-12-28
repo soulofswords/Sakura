@@ -283,3 +283,23 @@ class StartTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class LaunchTests(unittest.TestCase):
+    def test_launch_uses_the_fp16_feature_when_the_portable_bat_exists(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'python_embeded').mkdir()
+            (root / 'python_embeded' / 'python.exe').write_text('interpreter')
+            (root / 'ComfyUI').mkdir()
+            (root / 'ComfyUI' / 'main.py').write_text('entry')
+            plain = cf.launch_command(str(root))
+            self.assertNotIn('--fast', plain['command'])
+            self.assertIn('--listen 127.0.0.1', plain['command'])
+            (root / 'run_nvidia_gpu_fast_fp16_accumulation.bat').write_text('@echo off')
+            tuned = cf.launch_command(str(root))
+            self.assertIn('--fast fp16_accumulation', tuned['command'])
+            self.assertIn('fp16 bat', tuned['note'])
+
+
+if __name__ == '__main__':
+    unittest.main()
