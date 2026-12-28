@@ -487,6 +487,11 @@ async def lifespan(_app: FastAPI):
     if llm:llm.reply_language = voice_language(v_id)
     tts.set_voice_preset(v_id, cfg.get("tts_pitch"), cfg.get("tts_rate"))
     tts.avatar_voice_mode = cfg["avatar_voice_mode"]
+    if os.getenv('SAKURA_DESKTOP') == '1' and EDITION != 'vtuber' and not _app.state.tracking_only:
+        from voice_catalog import uses_kokoro
+        if uses_kokoro(v_id):
+            from kokoro_speech import prepare_cached
+            _app.state.voice_prewarm = asyncio.create_task(asyncio.to_thread(prepare_cached))
     if v_id.startswith("rvc_") and cfg.get("rvc_model"):
         pth_path = str(BASE_DIR / cfg["rvc_model"])
         idx_path = str(BASE_DIR / cfg["rvc_index"]) if cfg.get("rvc_index") else None
@@ -3383,13 +3388,21 @@ async def chat(payload: dict):
             and not features().guest())
     epoch = archive.epoch if save else None
     question = payload.get("text")
-    result = await _answer_chat(payload)
-    if save and isinstance(result, dict) and not result.get("error") and not features().guest():
-        try:
-            await run_in_threadpool(archive.append, question, result.get("reply"), epoch)
-        except (OSError, sqlite3.Error):
-            result["transcript_unsaved"] = True
-    return result
+    from llm import bind_turn_epoch, release_turn_epoch
+    # Everything this request writes to memory must belong to the epoch it started
+    # under; Clear memory bumps the epoch so a late local or model reply is dropped.
+    turn = bind_turn_epoch(llm) if llm is not None else None
+    try:
+        result = await _answer_chat(payload)
+        if save and isinstance(result, dict) and not result.get("error") and not features().guest():
+            try:
+                await run_in_threadpool(archive.append, question, result.get("reply"), epoch)
+            except (OSError, sqlite3.Error):
+                result["transcript_unsaved"] = True
+        return result
+    finally:
+        if turn is not None:
+            release_turn_epoch(turn)
 
 
 async def _answer_chat(payload: dict):
@@ -4015,13 +4028,15 @@ async def speech_to_text(audio: UploadFile = File(...)):
 @app.post("/api/clear")
 async def clear_history():
     if llm is None:return JSONResponse({"error":"Chat is unavailable in tracking-only mode."},409)
+    # Clear the model state first: this bumps its memory epoch without waiting
+    # for any model generation in flight, so later replies cannot restore memory.
+    await run_in_threadpool(llm.clear_history)
     from chat_attachments import attachments
     attachments.clear()
     from search_confirmation import search_consent
     search_consent.clear()
     if desktop_transcript is not None:
         await run_in_threadpool(desktop_transcript.clear)
-    await run_in_threadpool(llm.clear_history)
     return {"ok": True}
 
 

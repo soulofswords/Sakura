@@ -94,4 +94,42 @@ class ResponseTests(unittest.TestCase):
                 self.assertTrue(entered.wait(1))
                 release.set()
 
+    def test_clear_memory_does_not_wait_for_inflight_reply_and_discards_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            llm=LLM(Path(folder)/'memory.json')
+            entered=threading.Event();release=threading.Event()
+            def request(*args,**kwargs):
+                entered.set();release.wait(5)
+                return 'Stale reply from before clear'
+            with patch.object(llm,'_request',side_effect=request):
+                reply=threading.Thread(target=llm.chat,args=(QUESTION,))
+                reply.start()
+                self.assertTrue(entered.wait(2))
+                cleared=threading.Event()
+                def clear():
+                    llm.clear_history();cleared.set()
+                threading.Thread(target=clear,daemon=True).start()
+                # The model call is still blocked; clear must finish without waiting for it.
+                self.assertTrue(cleared.wait(1),'Clear memory waited for the in-flight model reply')
+                self.assertEqual(llm.history,[])
+                self.assertEqual(llm.trusted_memory,[])
+                release.set();reply.join(5)
+            self.assertFalse(reply.is_alive())
+            self.assertEqual(llm.history,[])
+            self.assertEqual(LLM(llm.memory_path).history,[])
+            self.assertEqual(LLM(llm.memory_path).trusted_memory,[])
+
+    def test_late_local_reply_cannot_restore_cleared_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            llm=LLM(Path(folder)/'memory.json')
+            from llm import bind_turn_epoch, release_turn_epoch
+            token=bind_turn_epoch(llm)
+            try:
+                llm.clear_history()
+                self.assertFalse(llm.remember_exchange('old question','late local reply'))
+            finally:
+                release_turn_epoch(token)
+            self.assertEqual(llm.history,[])
+            self.assertEqual(LLM(llm.memory_path).history,[])
+
 if __name__=='__main__': unittest.main()
