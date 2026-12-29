@@ -1,6 +1,7 @@
 # Source allowlist: personal assets and runtime data stay on this PC.
 /*
 !/.gitignore
+!/AGENTS.md
 !/README.md
 !/LICENSE
 !/LICENSE-EXCEPTIONS.md
