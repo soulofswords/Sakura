@@ -107,7 +107,7 @@ public sealed class SakuraAppearanceReference : PEPluginClass {
                 var floor=shadowModel.GetType().GetProperty("ShowFloorShadow");if(floor!=null)floor.SetValue(shadowModel,false,null);
                 Capture(device,Path.Combine(folder,"reference.png"));
                 var pmx=connector.Pmx.GetCurrentState();
-                selected=Enumerable.Range(0,pmx.Material.Count).Where(i=>pmx.Material[i].Diffuse.W>=0.99f).OrderByDescending(i=>pmx.Material[i].Faces.Count).Take(6).ToArray();
+                selected=Enumerable.Range(0,pmx.Material.Count).Where(i=>pmx.Material[i].Diffuse.W>=0.99f).OrderByDescending(i=>pmx.Material[i].Faces.Count).Concat(Enumerable.Range(0,pmx.Material.Count).Where(i=>pmx.Material[i].Diffuse.W>0.01f&&pmx.Material[i].Diffuse.W<0.99f).OrderByDescending(i=>pmx.Material[i].Faces.Count)).Take(6).ToArray();
                 object nativeModel=draw.GetType().GetProperty("PmxModel").GetValue(draw,null);
                 var enableField=nativeModel.GetType().GetField("EnableParts");
                 if(enableField==null)throw new Exception("Editor material visibility export is unavailable.");

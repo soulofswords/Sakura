@@ -80,6 +80,12 @@ def test_busy_capture_does_not_launch_editor(setup_reference):
     assert not spawned
 
 
+def test_plugin_samples_translucent_parts_after_opaque_ones():
+    assert 'Diffuse.W>=0.99f' in reference._PLUGIN_SOURCE
+    assert 'Diffuse.W>0.01f&&pmx.Material[i].Diffuse.W<0.99f' in reference._PLUGIN_SOURCE
+    assert reference._PLUGIN_SOURCE.index('Diffuse.W>=0.99f') < reference._PLUGIN_SOURCE.index('Diffuse.W>0.01f')
+
+
 def test_translucent_model_accepts_no_opaque_parts(setup_reference, monkeypatch):
     original_spawn=reference.subprocess.Popen
     def spawn(command, **kwargs):
