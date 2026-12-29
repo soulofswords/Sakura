@@ -9,13 +9,15 @@ from pathlib import Path
 @contextmanager
 def state_lock(path,timeout=5):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    handle=path.with_suffix(path.suffix+'.lock').open('a+b')
     # Windows can lock a byte beyond EOF. Writing a marker before locking
-    # races with the first owner and can fail with PermissionError.
-    deadline=time.monotonic()+timeout;locked=False
+    # races with the first owner and can fail with PermissionError. Opening the lock file can
+    # hit the same error while another owner holds the byte, so the open retries with the lock.
+    deadline=time.monotonic()+timeout;handle=None;locked=False
     try:
         while True:
             try:
+                if handle is None:
+                    handle=path.with_suffix(path.suffix+'.lock').open('a+b')
                 handle.seek(0)
                 if os.name=='nt':
                     import msvcrt
@@ -37,7 +39,8 @@ def state_lock(path,timeout=5):
             else:
                 import fcntl
                 fcntl.flock(handle,fcntl.LOCK_UN)
-        handle.close()
+        if handle is not None:
+            handle.close()
 
 
 def atomic_text(path,text,*,durable=True):

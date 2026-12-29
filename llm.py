@@ -74,6 +74,22 @@ def spoken_budget(default):
     return {"quick": min(default, 80), "deep": max(default, 512)}.get(_reply_profile.get(), default)
 
 
+def _fallback_model(provider):
+    """Model for a saved fallback key: '' when the provider ships a default, else the one typed in Settings.
+
+    OpenRouter, Groq and xAI have no default model in cloud_api, so a bare key cannot answer;
+    without the model the user configured for that provider the key is skipped, not guessed at.
+    """
+    from cloud_api import PROVIDERS
+    if PROVIDERS.get(provider, ('', '', False))[1]:
+        return ''
+    try:
+        from app import get_settings
+        return str((get_settings().get('cloud_models') or {}).get(provider, '') or '')
+    except Exception:
+        return ''
+
+
 class LLM:
     def __init__(self, memory_path=None, *, persist_memory=None):
         self.model = OLLAMA_MODEL
@@ -1008,21 +1024,33 @@ class LLM:
             self.last_backend = 'gemini'
             return self._request_gemini(messages, summarizing, configuration, planning)
         if provider != 'ollama':
-            from cloud_api import request
+            from cloud_api import request, FALLBACK_ERRORS
             self.last_backend=provider
             role_options = ({'max_tokens': self._companion_role_tokens,
                              'timeout_seconds': self._companion_role_timeout}
                             if hasattr(self, '_companion_role_tokens') else {})
             if not role_options and not (planning or structured or summarizing) and _reply_profile.get() == 'quick':
                 role_options['spoken_limit'] = 160
-            return request(provider,cloud[0],cloud[1],messages,cloud[2],cloud[3],summarizing,planning,**role_options)
+            try:
+                return request(provider,cloud[0],cloud[1],messages,cloud[2],cloud[3],summarizing,planning,**role_options)
+            except FALLBACK_ERRORS as exc:
+                # A dead cloud endpoint (for example Strata stopped) reaches the saved-key
+                # chain without ever reloading a local model: the GPU was handed off. A 400-class
+                # refusal is the provider rejecting this request, so it surfaces instead of
+                # being replayed on another service. 'compatible' is the user's own proxy, often
+                # on loopback, so its failure is surfaced too.
+                if provider == 'compatible':
+                    raise
+                return self._fallback_reply(messages,summarizing,planning,configuration,False,exc,
+                                            allow_local=False,exclude=(provider,))
         base_url, local_model, context, fallback, timeout = local
         has_images = any(message.get('images') for message in messages)
-        if not has_images and not summarizing and not planning and not structured:
+        if not has_images and not summarizing and (not structured or planning):
             from comfy_tools import busy as comfy_busy
             if comfy_busy():
                 # The card is busy with a render; asking the local runtime to load now would
-                # either fail or evict ComfyUI's own model mid-generation.
+                # either fail or evict ComfyUI's own model mid-generation. Chat and agent
+                # planning both answer on the saved cloud keys instead.
                 return self._comfy_cloud_reply(messages, configuration, summarizing, planning)
         if local_model.startswith('sakura-native:') and (model is None or model==local_model) and not any(m.get('images') for m in messages):
             from agent_local_ai import local_ai
@@ -1238,7 +1266,7 @@ class LLM:
             return COMFY_CLOUD_UNAVAILABLE
 
     def _fallback_reply(self, messages, summarizing, planning, configuration, has_images, original,
-                        allow_local=True):
+                        allow_local=True, exclude=()):
         """Local failed: try every saved cloud key, then the imported 35B when a provider is out of quota."""
         if has_images:
             raise original
@@ -1246,12 +1274,14 @@ class LLM:
         from credentials import saved_cloud_keys
         limited = False
         for provider, key in saved_cloud_keys(configuration[1]):
+            if provider in exclude:
+                continue
             try:
                 if provider == 'gemini':
                     reply = self._request_gemini(messages, summarizing, (configuration[0], key), planning)
                     self.last_backend = 'gemini-fallback'
                 else:
-                    reply = request(provider, '', key, messages, '', False, summarizing, planning)
+                    reply = request(provider, _fallback_model(provider), key, messages, '', False, summarizing, planning)
                     self.last_backend = provider + '-fallback'
                 # Only the stage that actually answered gets named, so a chain of dead keys stays silent.
                 self.announce_switch(f'Now answering with {provider}.')

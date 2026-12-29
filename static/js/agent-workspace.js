@@ -15,6 +15,15 @@ window.installAgentWorkspace=({api,perform,refresh,renderRun,selectedRun,announc
  document.querySelector('main').prepend(section);
  const placement=node('details');placement.innerHTML='<summary>GPU placement · LLM and voice conversion</summary><p>llama.cpp can split layers across selected devices of the chosen backend. RVC runs in a separate process on its selected CUDA or DirectML device. This does not combine Vulkan and DirectML into one memory pool. Colibri keeps its own placement.</p><button type="button" id="native-device-refresh">Discover GPU devices</button><label>LLM devices (leave unselected for automatic)<select multiple size="4" id="native-devices"></select></label><label>RVC device<select id="rvc-device"><option value="auto">Automatic</option><option value="cpu">CPU</option></select></label><button type="button" id="rvc-device-save">Save RVC device</button><p id="native-device-status" role="status"></p>';
  $('native-backend').closest('label').after(placement);
+ const strata=node('section');strata.id='agent-strata';
+ strata.innerHTML=`<h3>Strata</h3><p>Connect Sakura's Agent to the Strata desktop app on this PC. Connecting releases Sakura's local models first, so Strata can run with its own. ComfyUI and Strata cannot both hold the GPU, so a connect is refused while ComfyUI is rendering; chat and agent steps fall back to your saved Gemini or other API keys when Strata is unavailable.</p><div class="row"><button type="button" id="strata-connect">Connect to Strata</button><button type="button" id="strata-disconnect">Disconnect Strata</button><button type="button" id="strata-refresh">Refresh status</button></div><p id="strata-state" role="status">Checking Strata…</p>`;
+ $('native-backend').closest('label').after(strata);
+ const strataText=d=>{const running=!!(d.running??d.strata_running);const head=d.ok===false?'Strata was not connected.':(running?'Strata is running on this PC.':'Strata is not running on this PC yet.');return head+(d.chat_on_strata?' Chat runs on Strata\'s model.':'')+(d.message?'\n'+d.message:(d.note?'\n'+d.note:''))+((d.released||[]).length?'\nGPU hand-off: '+d.released.join('; '):'');};
+ const strataState=async()=>{try{$('strata-state').textContent=strataText(await api('strata'));}catch(error){$('strata-state').textContent=error.message;}};
+ $('strata-connect').onclick=()=>perform(async()=>{const d=await api('strata/connect',{});$('strata-state').textContent=strataText(d);await localState();await refresh();});
+ $('strata-disconnect').onclick=()=>perform(async()=>{await api('strata/disconnect',{});$('strata-state').textContent='Disconnected from Strata. The previous provider is restored.';await localState();await refresh();});
+ $('strata-refresh').onclick=()=>perform(strataState);
+ void strataState();
  $('native-backend').addEventListener('change',()=>{$('native-devices').replaceChildren();});
  $('native-device-refresh').onclick=()=>perform(async()=>{
   const backend=$('native-backend').value==='auto'?(data?.runtimes?.cuda?'cuda':'vulkan'):$('native-backend').value;
@@ -45,6 +54,7 @@ window.installAgentWorkspace=({api,perform,refresh,renderRun,selectedRun,announc
   const progress=$('native-progress');progress.hidden=!data.job?.running;if(Number.isFinite(data.job?.percent))progress.value=data.job.percent;else progress.removeAttribute('value');
   clearTimeout(poll);if(data.job?.running)poll=setTimeout(()=>localState().catch(error=>{$('native-status').textContent=error.message;}),1500);
   else if(previous?.job?.running)await refresh();
+  void strataState();
  }
  $('native-refresh').onclick=()=>perform(async()=>{await localState();await refresh();});
  $('native-runtime').onclick=()=>perform(async()=>{const selected=$('native-engine').value;await api('local-ai/runtime',{engine:selected==='colibri'?'colibri':'llama.cpp',backend:selected==='colibri'?'vulkan':selected});await localState();});

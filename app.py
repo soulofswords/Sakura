@@ -86,6 +86,7 @@ def get_settings():
         "ollama_models_folder": "",
         "ollama_context": 4096,
         "gemini_fallback_enabled": False,
+        "strata_connected": False,
         "local_timeout": 20,
         "gemini_model": "gemini-flash-latest",
         "cloud_model": "", "cloud_endpoint": "", "cloud_vision": False,
@@ -160,6 +161,14 @@ def save_settings(data: dict):
     if 'selected_voice' in data:
         data.setdefault('avatar_voice_mode', 'preset')
     cur.update(data)
+    try:
+        from cloud_api import PROVIDERS
+        # Remember the model each cloud provider was configured with, so a saved key for a
+        # provider without a default model (OpenRouter, Groq, xAI) can still answer as a fallback.
+        if cur.get('llm_provider') in PROVIDERS and cur.get('cloud_model'):
+            cur.setdefault('cloud_models', {})[cur['llm_provider']] = cur['cloud_model']
+    except Exception:
+        pass
     if cur.get('llm_provider') not in ('ollama','auto'):cur['last_cloud_provider']=cur['llm_provider']
     cur['selected_voice']=canonical_voice_id(cur.get('selected_voice',DEFAULT_VOICE_ID))
     # Write beside the real file, then swap: a crash mid-write cannot leave a
@@ -189,6 +198,11 @@ def public_settings(settings):
     except (OSError,ValueError):result['cloud_key_set']=False
     try:result['brave_key_set']=bool(get_cloud_key('brave'))
     except (OSError,ValueError):result['brave_key_set']=False
+    try:
+        import strata_bridge
+        result['strata_connected']=bool(strata_bridge.connected())
+    except Exception:
+        result['strata_connected']=False
     return result
 
 
@@ -214,6 +228,7 @@ async def prepare_game_local(cfg,active=None):
     """Select a game model and check headroom before any local warmup/inference."""
     from game_startup import snapshot,decision
     if not llm or EDITION=='vtuber' or getattr(app.state,'tracking_only',False) or cfg.get('llm_provider')!='ollama':return {}
+    if getattr(llm,'provider','ollama')=='strata':return {}  # Strata owns the GPU while connected
     gate=getattr(app.state,'game_ai_lock',None)
     if gate is None:gate=app.state.game_ai_lock=asyncio.Lock()
     async with gate:
@@ -403,6 +418,16 @@ async def lifespan(_app: FastAPI):
     if llm:configure_saved_ai(llm,cfg)
     _app.state.tracking_only = False if startup_mode == 'agent' else bool(cfg.get('vtuber_tracking_only', False))
     _app.state.ai_unloaded = _app.state.tracking_only
+    if llm and cfg.get('strata_connected') and not _app.state.tracking_only and EDITION != 'vtuber' \
+            and startup_mode in ('', 'agent'):
+        # The last session left chat on Strata. Reconnect only when Strata is actually running;
+        # otherwise the configured provider (and local models) stay in charge.
+        import strata_bridge
+        try:
+            if await run_in_threadpool(strata_bridge.running_processes):
+                await run_in_threadpool(strata_bridge.connect)
+        except Exception:
+            pass
     _app.state.local_setup = None
     _app.state.game_ai_lock=asyncio.Lock()
     _app.state.game_model_active=False
@@ -1306,7 +1331,7 @@ async def game_mode_cloud_fallback(payload: dict):
         if active:
             if cfg.get('game_cloud_auto_enabled') is False:
                 return {'ok':True,'active':False,'reason':'Automatic game cloud fallback is disabled.'}
-            if cfg.get('llm_provider') != 'ollama':
+            if cfg.get('llm_provider') != 'ollama' or getattr(llm,'provider','')=='strata':
                 return {'ok': True, 'active': False, 'reason': 'Local LLM is not selected.'}
             provider = cfg.get('last_cloud_provider', 'gemini')
             if provider == 'gemini':

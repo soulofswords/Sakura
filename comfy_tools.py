@@ -450,6 +450,9 @@ def dispatch(named, spec, found, available, overrides=None):
 
 def queue(value, workflow):
     """Send one workflow and return its prompt id; ComfyUI validates before it accepts."""
+    from strata_bridge import connected as strata_connected
+    if strata_connected():
+        raise ComfyError('Strata is connected and holds the GPU. Disconnect Strata before drawing with ComfyUI.')
     url = base_url(value)
     try:
         answer = requests.post(url + '/prompt', json={'prompt': workflow}, timeout=(5, 60),allow_redirects=False,proxies={'http':'','https':'','all':''})

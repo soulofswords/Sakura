@@ -22,6 +22,24 @@ class CloudLimit(ValueError):
     needs to tell this apart from a bad key or an unsupported model.
     """
 
+
+class CloudUnreachable(ValueError):
+    """The provider could not be reached at all (transport error, DNS, refused connection, timeout)."""
+
+
+class CloudServerError(ValueError):
+    """The provider answered 5xx or sent a body that carried no usable text."""
+
+
+class CloudAuthError(ValueError):
+    """The provider rejected the saved key (401/403)."""
+
+
+# Failures that another saved provider key can reasonably answer. A plain ValueError is a
+# request the provider itself refused (400-class policy, bad model, validation) and is not retried
+# on a different service. requests.RequestException covers callers/tests that raise it directly.
+FALLBACK_ERRORS = (CloudLimit, CloudUnreachable, CloudServerError, CloudAuthError, requests.RequestException)
+
 def detect_provider(key):
     for prefix,provider in [('AIza','gemini'),('AQ.','gemini'),('sk-ant-','anthropic'),('sk-or-','openrouter'),('sk-proj-','openai'),('sk-svcacct-','openai'),('gsk_','groq'),('xai-','xai')]:
         if key.startswith(prefix):return provider
@@ -45,7 +63,7 @@ def validate(provider,model='',endpoint='',vision=None):
     if vision is not None and type(vision) is not bool:raise ValueError('Choose whether this model supports images.')
     return base,model,default_vision if vision is None else vision
 
-def request(provider,model,key,messages,endpoint='',vision=False,summarizing=False,planning=False,*,max_tokens=None,timeout_seconds=45,spoken_limit=None):
+def request(provider,model,key,messages,endpoint='',vision=False,summarizing=False,planning=False,*,max_tokens=None,timeout_seconds=None,spoken_limit=None):
     if not key:raise ValueError(f'No API key saved for {provider}. Add it in Settings > AI.')
     base,model,_=validate(provider,model,endpoint,vision)
     if any(m.get('images') for m in messages) and not vision:
@@ -77,14 +95,22 @@ def request(provider,model,key,messages,endpoint='',vision=False,summarizing=Fal
         if provider=='openai':body['max_completion_tokens']=limit
         else:body['max_tokens']=limit
     try:
-        read_timeout=max(1,min(45,float(timeout_seconds)))
+        # A loopback engine (Strata, a local proxy) may still be loading its model, so its first
+        # token can take far longer than a cloud hop. Give it its own read budget instead of
+        # tripping a false failure/fallback at 45 seconds.
+        local_route=provider in ('strata','compatible') or urlsplit(base).hostname in ('127.0.0.1','::1','localhost')
+        cap=180 if local_route else 45
+        budget=cap if timeout_seconds is None else float(timeout_seconds)
+        read_timeout=max(1,min(cap,budget))
         response=requests.post(base+route,headers=headers,json=body,timeout=(5,read_timeout),allow_redirects=False)
     except requests.RequestException:
-        raise ValueError(f'{provider} could not be reached. Check your connection and endpoint.') from None
+        raise CloudUnreachable(f'{provider} could not be reached. Check your connection and endpoint.') from None
     if not response.ok:
         from cloud_diagnostics import provider_error
         detail=provider_error(provider,response,key)
         if response.status_code in (402,429):raise CloudLimit(detail)
+        if response.status_code in (401,403):raise CloudAuthError(detail)
+        if response.status_code>=500:raise CloudServerError(detail)
         raise ValueError(detail)
     try:
         data=response.json()
@@ -95,4 +121,4 @@ def request(provider,model,key,messages,endpoint='',vision=False,summarizing=Fal
         if not isinstance(reply,str) or not reply.strip():raise ValueError()
         return reply.strip()
     except (ValueError,KeyError,IndexError,TypeError):
-        raise ValueError(f'{provider} returned no usable text. Check that this endpoint supports chat completions.') from None
+        raise CloudServerError(f'{provider} returned no usable text. Check that this endpoint supports chat completions.') from None

@@ -1034,6 +1034,9 @@ class AgentRuntime:
         if tool=='comfy.start':
             import comfy_tools,local_serve_tools
             from agent_permissions import directory_identity
+            import strata_bridge
+            if strata_bridge.connected():
+                raise ValueError('The step for comfy.start was not accepted: Strata is connected and holds the GPU. Disconnect Strata first.')
             roots=comfy_tools.installed_roots()
             wanted=str(args.get('folder') or '').strip()
             substituted=''
@@ -1084,6 +1087,11 @@ class AgentRuntime:
                 available=comfy_tools.checkpoints(url)
             except Exception:
                 url=''; available=[]
+            import strata_bridge
+            if strata_bridge.connected():
+                # Strata owns the GPU while connected; ComfyUI cannot draw, so this falls through
+                # to the same Gemini image fallback used when ComfyUI is not usable.
+                available=[]
             if not available:
                 # ComfyUI on this PC cannot draw right now: fall back to the Gemini
                 # API. A Gemini failure is reported as this step's error, first.
@@ -1785,6 +1793,9 @@ class AgentRuntime:
             if file_hash(python)!=bindings.get('python_hash') or \
                file_hash(Path(bindings['runner']))!=bindings.get('runner_hash'):
                 raise ValueError('The ComfyUI interpreter or PowerShell runner changed after review. Propose it again.')
+            import strata_bridge
+            if strata_bridge.connected():
+                raise ValueError('Strata is connected and holds the GPU. Disconnect Strata before starting ComfyUI.')
             return local_serve_tools.start_detached(command['command'],str(root),Path(bindings['log']))
         if tool=='image.generate':
             import comfy_tools
@@ -2079,6 +2090,29 @@ class AgentRuntime:
                             # The action this window billed already succeeded; a contended
                             # history file defers the total, it must not discard the result.
                             self.trace.record('usage',identifier,save_error=str(error)[:200])
+
+    def refresh_planners(self, model):
+        """Point stored task planners at the live model after a provider hand-off (Strata connect/disconnect).
+
+        A pending action reviewed against the old planner still fails its planner-identity check and
+        has to be proposed again; a ready task picks the new model on its next plan instead of the
+        provider that was just switched away from (whose model may already be unloaded).
+        """
+        if model is None:
+            return
+        changed = False
+        with self.lock:
+            for identifier, current in list(self.planners.items()):
+                if getattr(current, 'provider', '') == getattr(model, 'provider', ''):
+                    continue
+                self.planners[identifier] = copy.copy(model)
+                run = self.runs.get(identifier)
+                if run is not None:
+                    run['planner_selection'] = _planner_selection(model)
+                    run['updated_at'] = time.time()
+                changed = True
+            if changed:
+                self._save_runs()
 
     def plan(self,identifier,model,skill=''):
         with self.lock:run=self.runs.get(identifier)
