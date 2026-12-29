@@ -12,6 +12,7 @@ import uuid
 import webbrowser
 import mimetypes
 import copy
+from collections import deque
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -4108,9 +4109,28 @@ async def speech_to_text(audio: UploadFile = File(...)):
         wav_path.unlink(missing_ok=True)
 
 
+# Rate limiter for /api/clear: max 1 clear per 2 seconds per process.
+# This is defense-in-depth; the endpoint is loopback-only and requires
+# modal confirmation in Unity, but a rate limit prevents UI-spam edge cases.
+_clear_history_timestamps = deque(maxlen=5)  # keep last 5 timestamps
+
+
+def _clear_history_rate_limit():
+    """Return True if this call is allowed, False if too soon."""
+    now = asyncio.get_event_loop().time()
+    _clear_history_timestamps.append(now)
+    # Allow if fewer than 1 in the last 2 seconds
+    while _clear_history_timestamps[0] < now - 2:
+        _clear_history_timestamps.popleft()
+    return len(_clear_history_timestamps) <= 1
+
+
 @app.post("/api/clear")
 async def clear_history():
     if llm is None:return JSONResponse({"error":"Chat is unavailable in tracking-only mode."},409)
+    # Rate limit: at most one clear per 2 seconds.
+    if not _clear_history_rate_limit():
+        return JSONResponse({"error":"Clear memory on cooldown; please wait and try again."},429)
     # Clear the model state first: this bumps its memory epoch without waiting
     # for any model generation in flight, so later replies cannot restore memory.
     await run_in_threadpool(llm.clear_history)
