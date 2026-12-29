@@ -166,7 +166,7 @@ FEATURES = tuple((re.compile(aliases, re.I), guide) for aliases, guide in (
      'Phone pairing → Sakura Mobile in the desktop sidebar. Pair the phone with the matching desktop edition. Companion supports paired chat and audio. VTuber supports tracking and expression controls. Available tracking sources depend on the device.'),
     (r'\b(?:bone|bones|rig repair|spring bones?|physics repair|auto.?fix)\b|ボーン|हड्डी',
      'Model Settings → Bones in Companion, or Expressions & hotkeys → Bones in VTuber. PMX and VRM support Fix this bone and a physics Check & repair. Live2D uses Parameters. The automatic check targets unstable simulated bones and cannot rebuild a rig.'),
-    (r'\b(?:convert|converter|conversion)\b',
+    (r'(?=.*\b(?:pmx|vrm|avatar|character model|3d model|model converter)\b).*\b(?:convert|converting|converter|conversion)\b|^where (?:is|can i find) (?:the )?converter[?.! ]*$',
      'Settings → Models → VRM ↔ PMX Converter. Select a local PMX or VRM and a compatible converter installation if requested. Check the conversion report for rig, physics, and texture differences.'),
     (r'\b(?:hair|eye|outfit|clothing|material) colou?r\b|\b(?:change|dye|tint)\b.{0,25}\bhair\b',
      'Model Settings → Texture coloring in Companion or Expressions & hotkeys → Texture coloring in VTuber. Choose the texture/material or Live2D ArtMesh, select a tint, then Apply color. In Companion chat, “Change my hair color to pink” offers confirmation if the loaded character has recognizable hair parts. “Restore original hair color” offers to remove the tint. Give the exact panel path when the character needs manual selection.'),

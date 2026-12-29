@@ -39,6 +39,10 @@ def connection(provider,key,model='',endpoint=''):
 def fetch(provider,key,method,url,headers,**kwargs):
     for attempt in range(3 if provider=='gemini' else 1):
         try:response=requests.request(method,url,headers=headers,timeout=(5,20),allow_redirects=False,**kwargs)
+        except requests.ReadTimeout:
+            if provider=='gemini' and method=='POST':
+                raise ValueError('Gemini generation timed out. Check the selected model and try Flash Lite in Settings. This timeout does not establish that the key is invalid.') from None
+            raise ValueError(f'{provider} took too long to respond. Retry the connection test.') from None
         except requests.RequestException:raise ValueError(f'{provider} could not be reached. Check internet access and the API endpoint.') from None
         if response.status_code not in (500,502,503,504) or provider!='gemini' or attempt==2:break
         delay=2**attempt

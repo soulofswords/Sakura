@@ -37,15 +37,19 @@ def _hash(path):
     return digest.hexdigest()
 
 
-def ensure_assets():
-    import requests
-    ASSETS_DIR.mkdir(parents=True,exist_ok=True)
+def ensure_assets(*, allow_download=True):
+    if allow_download:
+        ASSETS_DIR.mkdir(parents=True,exist_ok=True)
     total=sum(size for size,_ in ASSETS.values());complete=0
     for name,(size,digest) in ASSETS.items():
         target=ASSETS_DIR/name
         _set('verifying','Verifying local Kokoro speech files…',round(complete/total*100))
         if target.is_file() and target.stat().st_size==size and _hash(target)==digest:
             complete+=size;continue
+        if not allow_download:
+            _set('idle','Kokoro speech files need setup before use.')
+            return False
+        import requests
         temporary=target.with_suffix(target.suffix+'.'+uuid.uuid4().hex+'.part')
         try:
             _set('downloading','Downloading local Kokoro speech files (about 121 MB)…',round(complete/total*100))
@@ -60,6 +64,7 @@ def ensure_assets():
                 raise RuntimeError('Kokoro download verification failed. Retry the download.')
             temporary.replace(target);complete+=size
         finally:temporary.unlink(missing_ok=True)
+    return True
 
 
 def _voice_graph():
@@ -134,12 +139,35 @@ class _AcceleratedVoice:
 
 
 
-def prepare():
+def _cuda_ready():
+    """A moved or uninstalled CUDA distribution should not spawn a doomed worker."""
+    if os.name != 'nt' or not os.environ.get('CUDA_PATH'):
+        return False
+    try:
+        libs = Path((ASSETS_DIR.parent/'voice-cuda'/'cudnn-path.txt').read_text().strip())
+        return (libs.is_absolute() and (Path(os.environ['CUDA_PATH'])/'bin').is_dir()
+                and all((libs/name).is_file() for name in
+                        ('cudnn64_9.dll','cudnn_ops64_9.dll','cudnn_adv64_9.dll','cudnn_cnn64_9.dll')))
+    except (OSError, ValueError):
+        return False
+
+
+def prepare_cached():
+    """Best-effort desktop prewarm. Never download, repair or write missing files."""
+    try:
+        return prepare(cached_only=True)['phase'] == 'ready'
+    except RuntimeError:
+        # A normal explicit preparation or speech attempt can retry.
+        return False
+
+
+def prepare(*, cached_only=False):
     global _engine
     with _prepare_lock:
         if _engine is not None:return status()
         try:
-            ensure_assets()
+            if not ensure_assets(allow_download=not cached_only):
+                return status()
             # Load the audio writer alongside the engine, before the first reply.
             import soundfile
             _set('loading','Loading local Kokoro voices…',100)
@@ -163,8 +191,7 @@ def prepare():
                     raise
                 session=ort.InferenceSession(str(ASSETS_DIR/'kokoro-v1.0.int8.onnx'),sess_options=options,providers=['CPUExecutionProvider'])
             engine=Kokoro.from_session(session,str(ASSETS_DIR/'voices-v1.0.bin'))
-            if (graph.name == 'kokoro-float-local.onnx'
-                    and (ASSETS_DIR.parent/'voice-cuda'/'cudnn-path.txt').is_file()):
+            if graph.name == 'kokoro-float-local.onnx' and _cuda_ready():
                 engine = _AcceleratedVoice(engine)
             _engine = engine
             _set('ready','Local Kokoro is ready. Speech works offline.',100)

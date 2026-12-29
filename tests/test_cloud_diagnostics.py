@@ -45,3 +45,9 @@ class DiagnosticTests(unittest.TestCase):
         with patch('cloud_diagnostics.requests.request',return_value=failure) as request:
             with self.assertRaisesRegex(ValueError,'insufficient_quota'):generation('openai','secret-key','gpt-4.1-mini')
             self.assertEqual(request.call_count,1)
+
+def test_gemini_generation_timeout_is_not_a_key_error():
+    import requests,pytest
+    with patch('cloud_diagnostics.requests.request',side_effect=requests.ReadTimeout):
+        with pytest.raises(ValueError,match='generation timed out'):
+            generation('gemini','test-key','gemini-flash-latest')

@@ -8,13 +8,16 @@ NON_GAMES = {'chrome.exe', 'msedge.exe', 'msedgewebview2.exe', 'krinstallexterna
              'powershell.exe', 'pwsh.exe', 'cmd.exe', 'windowsterminal.exe',
              'epicgameslauncher.exe', 'epicwebhelper.exe', 'steamwebhelper.exe',
              'wallpaper64.exe', 'wallpaper32.exe', 'blender.exe', 'vtube studio.exe', 'vroidstudio.exe',
-             'sakura companion.exe', 'sakura vtuber.exe'}
+             'sakura companion.exe', 'sakura vtuber.exe', 'vuplex webview.vuplex',
+             'riotclientservices.exe', 'riotclientux.exe', 'riotclientuxrender.exe',
+             'riotclientcrashhandler.exe', 'riotclientuxcrashhandler.exe'}
 
 
 def _non_game_path(executable):
     path = executable.lower().replace('\\', '/')
     name = path.rsplit('/', 1)[-1]
-    return not name or name in NON_GAMES or '/steamapps/common/wallpaper_engine/' in path
+    return not name or name in NON_GAMES or any(root in path for root in (
+        '/steamapps/common/wallpaper_engine/', '/steamapps/common/vtube studio/'))
 
 
 def classify_game(executable, fullscreen=False):

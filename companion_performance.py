@@ -23,12 +23,22 @@ SENTENCE_BREAK = re.compile(
 
 def split_first_sentence(text):
     """Start at a sentence or a natural clause break. Never split arbitrary words."""
-    parts = SENTENCE_BREAK.split(text.strip(), maxsplit=1)
+    stripped = text.strip()
+    # Keep short interjections with the next sentence, without accidentally
+    # forcing synthesis of the whole remaining paragraph ("Oh! ...").
+    boundary = next((m for m in SENTENCE_BREAK.finditer(stripped) if m.start() >= 4), None)
+    parts = [stripped[:boundary.start()], stripped[boundary.end():]] if boundary else [stripped]
     if len(parts[0]) > 36:
         # Favor a normal breath after a complete phrase, including greetings.
         for pause in re.finditer(r"(?<=[,;:])\s+(?!(?:Sir|Ma'am|Madam)\b)|\s+(?=[—–])|(?<=\w)(?=—\w)|(?<=[、，；])", parts[0], re.I):
             if 12 <= pause.start() <= 45:
-                return text.strip()[:pause.start()], text.strip()[pause.end():]
+                return stripped[:pause.start()], stripped[pause.end():]
+    if len(parts[0]) > 68:
+        # A run-on sentence may have no punctuation. Prefer a complete opening
+        # phrase and leave the conjunction with its following clause.
+        for pause in re.finditer(r"\s+(?=(?:because|but|so that|while|although|before|after|which|and then)\b)", parts[0], re.I):
+            if 20 <= pause.start() <= 54 and len(parts[0][pause.end():].split()) >= 4:
+                return stripped[:pause.start()], stripped[pause.end():]
     if len(parts) == 2 and len(parts[0]) >= 4 and parts[1].strip():
         return parts[0], parts[1]
     return text, None

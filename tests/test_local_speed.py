@@ -24,6 +24,13 @@ class LocalSpeedTests(unittest.TestCase):
             lookup.assert_not_called()
         self.assertFalse(conversational_request('Good morning. What is the current price of gold?'))
 
+    def test_optional_lookups_are_bounded_but_explicit_search_is_preserved(self):
+        with patch('response_evidence._lookup', return_value=None) as lookup:
+            web_context("How can I make a cup of tea?")
+            self.assertEqual(lookup.call_args.kwargs, {"budget": .25})
+            web_context("How can I check current prices of tea online?")
+            self.assertEqual(lookup.call_args.kwargs, {})
+
     def test_explicit_reference_still_eligible(self):
         self.assertFalse(_routine_advice('What are some easy ways to organize cables? Cite sources.'))
         self.assertFalse(_routine_advice('What is a simple way to compare current prices?'))

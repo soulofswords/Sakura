@@ -42,3 +42,23 @@ class TranscriptTests(unittest.TestCase):
         messages = DesktopTranscript(self.folder).page()['messages']
         self.assertEqual(len(messages), 2)
         self.assertNotIn('sensitiveValue98765', messages[1]['text'])
+
+
+def test_live_journal_durable_and_clear(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    db = DesktopTranscript(tmp_path, live=True)
+    try:
+        db.page()
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda i: db.append('question '+str(i),'answer',0),range(10)))
+        assert len(DesktopTranscript(tmp_path).page()['messages']) == 20
+        db.forget('question',lambda text:set(text.split()))
+        assert not DesktopTranscript(tmp_path).page()['messages']
+        db.append('again','speech',db.epoch)
+        db.clear()
+        db.append('stale','late',0)
+        assert not DesktopTranscript(tmp_path).page()['messages']
+        db.append('new','current',db.epoch)
+    finally:
+        db.close()
+    assert DesktopTranscript(tmp_path).page()['messages'][-1]['text']=='current'

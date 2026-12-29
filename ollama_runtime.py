@@ -148,7 +148,7 @@ def ensure_default_server(timeout=25, *, retry=False):
     """Return True when the default Ollama endpoint is ready."""
     global _default_attempted, _default_job, _default_worker
     with _lock:
-        if _ollama_alive(OLLAMA_BASE_URL):
+        if _ollama_alive(OLLAMA_BASE_URL, timeout=(.15, 1.0)):
             return True
         if _default_attempted and not retry:
             return False

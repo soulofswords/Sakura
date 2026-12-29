@@ -38,5 +38,5 @@ def decision(cfg,game):
     dedicated=[g for g in rows if g['vram_total_bytes']>=4*1024**3] or rows
     free=min(g['vram_total_bytes']-g['vram_used_bytes'] for g in dedicated)
     if any(g['vram_percent']>=90 for g in dedicated) or free<required:
-        return {**result,'blocked':True,'reason':f'A game is running with only {free/1024**3:.1f} GB VRAM free; local AI needs an estimated {required/1024**3:.1f} GB headroom. Local AI is paused.'}
+        return {**result,'blocked':True,'vram_pressure':True,'reason':f'A game is running with only {free/1024**3:.1f} GB VRAM free; local AI needs an estimated {required/1024**3:.1f} GB headroom. Local AI is paused.'}
     return result

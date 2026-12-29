@@ -64,21 +64,22 @@ class StartupModeTests(unittest.TestCase):
 
 class RendererReadyTests(unittest.IsolatedAsyncioTestCase):
     async def test_warmup_is_deferred_and_idempotent(self):
-        model = Mock(provider='ollama')
-        gate = asyncio.Event()
-        async def settle(_seconds):
-            await gate.wait()
+        # Exercise the actual setup barrier without sampling this PC's live VRAM.
+        model = Mock(provider='ollama', game_resource_hold='')
+        setup = asyncio.get_running_loop().create_future()
         with patch.object(app, 'llm', model), \
              patch.object(app.app.state, 'renderer_ready', False, create=True), \
              patch.object(app.app.state, 'tracking_only', False, create=True), \
              patch.object(app.app.state, 'llm_warmup', None, create=True), \
-             patch.object(app.asyncio, 'sleep', side_effect=settle):
+             patch.object(app.app.state, 'local_setup', setup, create=True):
             await app.renderer_ready()
             task = app.app.state.llm_warmup
             await app.renderer_ready()
             self.assertIs(task, app.app.state.llm_warmup)
+            await asyncio.sleep(0)
+            self.assertFalse(task.done())
             model.warmup.assert_not_called()
-            gate.set()
+            setup.set_result(None)
             await task
             model.warmup.assert_called_once_with()
 
@@ -93,3 +94,55 @@ class RendererReadyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(app.app.state.llm_warmup)
                 model.warmup.assert_not_called()
 
+
+    async def test_parallel_warmup_requires_headroom_and_shares_renderer_task(self):
+        from types import SimpleNamespace
+        setup = asyncio.get_running_loop().create_future()
+        setup.set_result(None)
+        state = SimpleNamespace(local_setup=setup, llm_warmup=None, game_model_active=False,
+                                tracking_only=False, ai_unloaded=False)
+        model = Mock(provider='ollama', model='qwen3-vl:4b-instruct', context_length=4096, game_resource_hold='')
+        gpu = dict(vram_total_bytes=12<<30, vram_used_bytes=6<<30)
+        with patch.object(app, 'llm', model), patch.object(app.app, 'state', state), patch('hardware_metrics.sample_windows', return_value={'gpus':[gpu]}):
+            await app.try_parallel_warmup(setup)
+            self.assertIsNone(state.llm_warmup)
+            gpu['vram_used_bytes'] = 1<<30
+            state.game_model_active=True
+            await app.try_parallel_warmup(setup)
+            self.assertIsNone(state.llm_warmup)
+            state.game_model_active=False
+            await app.try_parallel_warmup(setup)
+            await app.try_parallel_warmup(setup)
+            await state.llm_warmup
+            model.warmup.assert_called_once_with()
+
+    async def test_missing_game_model_does_not_send_local_chat_to_cloud(self):
+        from types import SimpleNamespace
+        state = SimpleNamespace(tracking_only=False, game_ai_lock=asyncio.Lock())
+        model = Mock(provider='ollama')
+        model.configure_local.side_effect = ValueError('Missing local model')
+        cfg = {'llm_provider':'ollama', 'ollama_model':'qwen3-vl:4b-instruct'}
+        game = {'detected':True,'gpus':[dict(vram_total_bytes=12<<30, vram_used_bytes=1<<30, vram_percent=8)]}
+        with patch.object(app,'llm',model), patch.object(app.app,'state',state), patch('game_startup.snapshot',return_value=game), patch.object(app,'game_mode_cloud_fallback',new_callable=AsyncMock) as cloud:
+            plan = await app.prepare_game_local(cfg)
+            self.assertTrue(plan['blocked'])
+            self.assertIn('Missing local model', model.game_resource_hold)
+            cloud.assert_not_awaited()
+
+    async def test_only_implicit_missing_game_profile_can_use_main_vision_model(self):
+        from types import SimpleNamespace
+        from llm import MissingLocalModel
+        for explicit, used, expected in [('',1,2),('',8.5,1),('qwen3-vl:2b-instruct',1,1)]:
+            state = SimpleNamespace(tracking_only=False, game_ai_lock=asyncio.Lock())
+            model = Mock(provider='ollama')
+            model.configure_local.side_effect = [MissingLocalModel('missing'),None]
+            cfg = {'llm_provider':'ollama', 'ollama_model':'qwen3-vl:4b-instruct','game_ollama_model':explicit}
+            game = {'detected':True,'gpus':[dict(vram_total_bytes=12<<30, vram_used_bytes=used*2**30, vram_percent=used*100/12)]}
+            with patch.object(app,'llm',model), patch.object(app.app,'state',state), patch('game_startup.snapshot',return_value=game), patch.object(app,'game_mode_cloud_fallback',new_callable=AsyncMock) as cloud:
+                plan = await app.prepare_game_local(cfg)
+                self.assertEqual(model.configure_local.call_count,expected)
+                self.assertEqual(plan['blocked'],expected==1)
+                if expected==2:
+                    self.assertEqual(plan['model'],cfg['ollama_model'])
+                    self.assertTrue(model.configure_local.call_args.kwargs['validate'])
+                cloud.assert_not_awaited()

@@ -32,7 +32,7 @@ class Evidence:
 
     def memory_eligible(self, threshold):
         # Social dialogue is an authored response, not a fact to remember.
-        if self.method == 'built-in conversation':return False
+        if self.method in ('built-in conversation', 'local arithmetic'):return False
         if self.classification == 'Verified':return self.answerable(threshold)
         return (self.classification == 'User-provided' and self.sufficient(threshold)
                 and confirmed_user_fact(self.text.removeprefix('Noted: '))
@@ -56,6 +56,7 @@ def threshold(settings):
 
 
 LOCAL_SOURCES = {
+    'local arithmetic': 'sakura://tools/arithmetic',
     'PC command/status/file/time tool': 'sakura://tools/pc-command-status-file-time',
     'application configuration': 'sakura://settings/assistant-identity',
     'confirmed user memory': 'sakura://memory/user-statements',
@@ -239,7 +240,7 @@ _lookup_slot = threading.Lock()
 _BUSY = object()
 
 
-def _lookup(query, credentials=None):
+def _lookup(query, credentials=None, *, budget=None):
     """One lookup that can never hold a spoken turn, and never runs two at once.
 
     A provider chain has no overall timeout of its own, so an abandoned lookup keeps
@@ -268,7 +269,7 @@ def _lookup(query, credentials=None):
         # every later question would come back unanswered until the app restarted.
         _lookup_slot.release()
         return None
-    worker.join(LOOKUP_SECONDS)
+    worker.join(LOOKUP_SECONDS if budget is None else min(LOOKUP_SECONDS, budget))
     return box.get('found')
 
 
@@ -288,6 +289,28 @@ def local_arithmetic(text):
         r'[+-]?\d+(?:\.\d+)?(?:\s*(?:[+*/×÷-]|plus|minus|times|divided by|multiplied by)\s*[+-]?\d+(?:\.\d+)?)+'
         r'[?.!\s]*(?:(?:reply|answer|respond) (?:only )?(?:with )?(?:just )?(?:the )?(?:number|answer|result)(?: only)?[.!\s]*)?',
         text, re.I))
+
+
+def simple_calculation(text):
+    """Exact two-operand arithmetic only. No eval, guessing or silent rounding."""
+    if len(text) > 160 or not local_arithmetic(text):
+        return None
+    match = re.search(r'([+-]?\d{1,10}(?:\.\d{1,5})?)\s*(plus|minus|times|divided by|multiplied by|[+*/×÷-])\s*([+-]?\d{1,10}(?:\.\d{1,5})?)',text,re.I)
+    if not match or re.search(r'[\d+*/×÷-]',text[:match.start()]+text[match.end():]):
+        return None
+    from decimal import Decimal, localcontext, Inexact
+    a,op,b = match.groups()
+    a,b,op = Decimal(a),Decimal(b),op.lower()
+    with localcontext() as ctx:
+        ctx.prec = 32
+        ctx.clear_flags()
+        if op in ('plus','+'): result = a+b
+        elif op in ('minus','-'): result = a-b
+        elif op in ('times','multiplied by','*','×'): result = a*b
+        elif not b: return None
+        else: result = a/b
+        if ctx.flags[Inexact]: return None
+        return format(result.normalize(),'f') if result else '0'
 
 
 def _routine_advice(text):
@@ -324,7 +347,13 @@ def web_context(text, credentials=None, name=''):
         return cached[1]
     if callable(credentials):
         credentials = credentials()
-    found = _lookup(query, credentials)
+    # A casual how-to or short conceptual explanation can use local knowledge.
+    # Preserve full lookup time for explicit research, products and changing facts.
+    optional = re.match(r"^\s*(?:how (?:can|do) I\b|compare\b.+\bin (?:one|two|three|\d+) (?:short )?sentences?\b)", text, re.I)
+    if optional and not re.search(r"\b(?:search|check|verify|research|look up|sources?|web|online|cite|references?|evidence|latest|current|today|prices?|buy|review|specs?|version|news|guide|walkthrough|safety|safe)\b|\d{2,}", text, re.I):
+        found = _lookup(query, credentials, budget=.25)
+    else:
+        found = _lookup(query, credentials)
     if found is _BUSY:
         return ''
     if not found:
@@ -387,6 +416,9 @@ def web_retrieve(text):
 
 
 def retrieve(text, settings, memory=(), allow_actions=True):
+    value = simple_calculation(text)
+    if value is not None:
+        return tool_evidence(value, 'local arithmetic')
     from assistant_commands import run_command
     from factual_grounding import gpu_memory_lookup
     from current_information import lookup_with_context

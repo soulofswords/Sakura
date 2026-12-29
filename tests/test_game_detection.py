@@ -25,3 +25,13 @@ class GameDetectionTests(unittest.TestCase):
         with patch('game_detection.foreground_game', return_value={'detected':False}), patch('game_detection.installed_game_process_names', return_value={'fallguys_client_game.exe'}), patch('game_detection.process_inventory', return_value=[{'pid':4760,'name':'FallGuys_client_game.exe'}]):
             self.assertEqual(game_session()['pid'],4760)
             self.assertTrue(game_session()['detected'])
+
+def test_vtube_browser_is_not_a_game():
+    assert not classify_game('E:/SteamLibrary/steamapps/common/VTube Studio/VTube Studio_Data/Plugins/Vuplex WebView.vuplex', True)
+    assert not classify_game('E:/SteamLibrary/steamapps/common/VTube Studio/helper.exe')
+    assert not classify_game('Vuplex WebView.vuplex', True)
+
+def test_riot_services_are_not_a_game():
+    assert not classify_game('C:/Riot Games/Riot Client/RiotClientServices.exe', True)
+    assert not classify_game('C:/Riot Games/Riot Client/RiotClientCrashHandler.exe')
+    assert classify_game('C:/Riot Games/VALORANT/live/VALORANT.exe')

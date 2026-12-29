@@ -210,3 +210,11 @@ def test_ordinary_chat_does_not_drag_the_task_archive_in(chat):
     # The archive is real data about past runs, so a greeting must not put it in front of the model.
     from conversation_modes import work_recall_request
     assert not work_recall_request(chat),chat
+
+def test_conversion_questions_require_avatar_context():
+    from conversation_modes import feature_help, feature_context
+    for question in ('How can I convert fractions to percent?', 'How do I convert a PDF to text?', 'How does a catalytic converter work?'):
+        assert not feature_context(question)
+        assert not feature_help(question)
+    for question in ('How do I convert PMX to VRM?', 'Where is the model converter?', 'Where is the converter?'):
+        assert 'VRM' in feature_help(question)

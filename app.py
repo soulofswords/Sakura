@@ -241,9 +241,26 @@ async def prepare_game_local(cfg,active=None):
         # renderer readiness or the first frontend game-detection tick.
         if getattr(app.state,'game_cloud_fallback_active',False):return plan
         llm.game_resource_hold=plan['reason'] or 'Checking the local AI game profile. Please wait.'
-        try:
+        from llm import MissingLocalModel
+        async def configure():
             await run_in_threadpool(llm.configure_local,plan['model'],cfg.get('ollama_models_folder',''),
                 cfg.get('gemini_fallback_enabled',False),cfg.get('ollama_context',4096),cfg.get('local_timeout',20),validate=plan['active'])
+        try:
+            try:
+                await configure()
+            except MissingLocalModel:
+                # Never override an explicit game profile or load a larger model
+                # without recalculating headroom for that model.
+                primary = cfg.get('ollama_model', '')
+                if (not plan['active'] or cfg.get('game_ollama_model') or plan['blocked']
+                        or primary == plan['model'] or not primary.lower().startswith('qwen3-vl:')):
+                    raise
+                alternate = decision({**cfg, 'game_ollama_model':primary}, game)
+                if alternate['blocked']:
+                    raise
+                plan = alternate
+                app.state.startup_game['selection'] = plan
+                await configure()
             if plan['active'] and not plan['model'].lower().startswith('qwen3-vl:'):
                 from local_model_manager import model_details
                 info=await run_in_threadpool(model_details,plan['model'],cfg.get('ollama_models_folder',''))
@@ -254,6 +271,10 @@ async def prepare_game_local(cfg,active=None):
             plan={**plan,'blocked':True,'reason':llm.game_resource_hold}
         if plan['blocked']:
             llm.game_resource_hold=plan['reason']
+            # Missing models and failed game detection aren't GPU pressure.
+            if not plan['active'] or not plan.get('vram_pressure'):
+                app.state.startup_game['selection']=plan
+                return plan
             try:
                 fallback=await game_mode_cloud_fallback({'active':True})
                 if isinstance(fallback,dict) and fallback.get('active'):
@@ -265,6 +286,34 @@ async def prepare_game_local(cfg,active=None):
         else:llm.game_resource_hold=''
         app.state.startup_game['selection']=plan
         return plan
+
+
+async def try_parallel_warmup(setup):
+    """Reserve at least 8 GiB for a small Qwen runner plus avatar uploads.
+    Unknown headroom, games and larger models retain the renderer-ready path.
+    """
+    state = app.state
+    if state.llm_warmup is not None or state.game_model_active or not llm or getattr(llm,'game_resource_hold',''):
+        return
+    try:
+        from hardware_metrics import sample_windows
+        rows = (await asyncio.to_thread(sample_windows, .05))['gpus']
+        dedicated = [row for row in rows if row['vram_total_bytes'] >= 4 * 1024**3]
+        if len(dedicated) != 1:
+            return
+        gpu = dedicated[0]
+        if not 0 <= gpu['vram_used_bytes'] <= gpu['vram_total_bytes'] - 8 * 1024**3:
+            return
+    except (ImportError, OSError, RuntimeError, KeyError, TypeError, ValueError):
+        return
+    # Probe headroom alongside game detection, but never start inference
+    # before local model selection and the game safety checks complete.
+    await asyncio.shield(setup)
+    # Renderer readiness or a mode change can win while counters are sampled.
+    if (state.local_setup is setup and state.llm_warmup is None and not state.tracking_only
+            and not state.game_model_active and not state.ai_unloaded and llm and llm.provider == 'ollama'
+            and llm.model in ('qwen3-vl:4b-instruct','qwen3-vl:2b-instruct') and llm.context_length <= 4096):
+        state.llm_warmup = asyncio.create_task(warmup_game_local(reuse_startup_setup=True))
 
 
 async def warmup_game_local(*, reuse_startup_setup=False):
@@ -428,14 +477,20 @@ async def lifespan(_app: FastAPI):
                 await run_in_threadpool(strata_bridge.connect)
         except Exception:
             pass
+    if os.getenv('SAKURA_DESKTOP') == '1' and EDITION != 'vtuber' and not _app.state.tracking_only:
+        from voice_catalog import uses_kokoro
+        if uses_kokoro(cfg.get("selected_voice", "kokoro_af_heart")):
+            from kokoro_speech import prepare_cached
+            _app.state.voice_prewarm = asyncio.create_task(asyncio.to_thread(prepare_cached))
     _app.state.local_setup = None
+    _app.state.renderer_ready = False
+    _app.state.llm_warmup = None
     _app.state.game_ai_lock=asyncio.Lock()
     _app.state.game_model_active=False
     _app.state.game_cloud_fallback_active=False
     _app.state.startup_game={}
     async def configure_startup_local():
-        # Probe the private runtime concurrently with game detection. This starts
-        # the server only. Model loading still waits for the renderer and VRAM gate.
+        # Start only the server in parallel. Weights wait for GPU and game checks.
         folder = cfg.get('ollama_models_folder')
         if folder and os.environ.get('SAKURA_DESKTOP') == '1' and not cfg.get('ollama_model','').startswith('sakura-native:'):
             from ollama_runtime import server_for_folder
@@ -445,13 +500,21 @@ async def lifespan(_app: FastAPI):
                 except (OSError, RuntimeError, ValueError):
                     pass  # configure_local owns retries and the user-facing error.
             await asyncio.gather(start_private(), prepare_game_local(cfg))
+        elif (not folder and os.name == 'nt' and os.environ.get('SAKURA_DESKTOP') == '1'
+              and cfg.get('ollama_model','').startswith('qwen3-vl:')):
+            from ollama_runtime import ensure_default_server
+            await asyncio.gather(asyncio.to_thread(ensure_default_server), prepare_game_local(cfg))
         else:
             await prepare_game_local(cfg)
     if not _app.state.tracking_only and cfg['llm_provider'] == 'ollama':
         if os.environ.get('SAKURA_DESKTOP') == '1':
             _app.state.local_setup = asyncio.create_task(configure_startup_local())
+            if (os.name == 'nt' and cfg.get('ollama_model') in ('qwen3-vl:4b-instruct','qwen3-vl:2b-instruct')
+                    and int(cfg.get('ollama_context',4096)) <= 4096):
+                _app.state.early_warmup = asyncio.create_task(try_parallel_warmup(_app.state.local_setup))
         else:
             await configure_startup_local()
+            _app.state.llm_warmup = asyncio.create_task(warmup_game_local())
     if llm:
         llm.tracking_only = _app.state.tracking_only
         llm.set_assistant_name(cfg.get("assistant_name", "Sakura"))
@@ -484,7 +547,7 @@ async def lifespan(_app: FastAPI):
                          'model_selection', 'avatar_expression_command', 'desktop_control',
                          'spoken_voice', 'steam_commands', 'drive_chat', 'assistant_reminders',
                          'calendar_chat', 'broadcast_effects', 'assistant_tools', 'singing',
-                         'comfy_tools', 'speaker_profiles'):
+                         'comfy_tools', 'speaker_profiles', 'booking_workflow', 'memory_archaeology'):
                 try:
                     importlib.import_module(name)
                 except ImportError:
@@ -497,9 +560,6 @@ async def lifespan(_app: FastAPI):
             except (ImportError, ValueError):
                 pass
         _app.state.chat_parsers = asyncio.create_task(asyncio.to_thread(prepare_chat_parsers))
-    _app.state.renderer_ready=False
-    # Desktop GPU uploads must finish before local inference reserves VRAM.
-    _app.state.llm_warmup = None if _app.state.tracking_only or os.environ.get('SAKURA_DESKTOP')=='1' else asyncio.create_task(warmup_game_local())
     tts = TextToSpeech()
     def companion_voice_allowed():
         from personal_features import features
@@ -512,11 +572,6 @@ async def lifespan(_app: FastAPI):
     if llm:llm.reply_language = voice_language(v_id)
     tts.set_voice_preset(v_id, cfg.get("tts_pitch"), cfg.get("tts_rate"))
     tts.avatar_voice_mode = cfg["avatar_voice_mode"]
-    if os.getenv('SAKURA_DESKTOP') == '1' and EDITION != 'vtuber' and not _app.state.tracking_only:
-        from voice_catalog import uses_kokoro
-        if uses_kokoro(v_id):
-            from kokoro_speech import prepare_cached
-            _app.state.voice_prewarm = asyncio.create_task(asyncio.to_thread(prepare_cached))
     if v_id.startswith("rvc_") and cfg.get("rvc_model"):
         pth_path = str(BASE_DIR / cfg["rvc_model"])
         idx_path = str(BASE_DIR / cfg["rvc_index"]) if cfg.get("rvc_index") else None
@@ -583,6 +638,8 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        if desktop_transcript is not None:
+            await asyncio.to_thread(desktop_transcript.close)
         from oauth_keepalive import stop as stop_oauth_keepalive
         stop_oauth_keepalive()
         if EDITION != 'vtuber':
@@ -2504,7 +2561,8 @@ async def update_app_settings(request: Request, payload: dict):
         from config import voice_language
         llm.reply_language = voice_language(payload['selected_voice'])
     if tts:
-        tts.avatar_voice_mode = updated["avatar_voice_mode"]
+        if "avatar_voice_mode" in updated:
+            tts.avatar_voice_mode = updated["avatar_voice_mode"]
         if "selected_voice" in payload:
             tts.set_voice_preset(
                 payload["selected_voice"],
@@ -3378,7 +3436,7 @@ async def decide_companion_command(payload:dict):
 desktop_transcript = None
 if EDITION != "vtuber" and os.environ.get("SAKURA_CHAT_DIRECTORY"):
     from desktop_transcript import DesktopTranscript
-    desktop_transcript = DesktopTranscript(os.environ["SAKURA_CHAT_DIRECTORY"])
+    desktop_transcript = DesktopTranscript(os.environ["SAKURA_CHAT_DIRECTORY"], live=True)
 
 
 @app.get("/api/unity/desktop-transcript")
@@ -3499,8 +3557,8 @@ async def _answer_chat(payload: dict):
         return {'reply':reply,'speech_reply':reply,'audio':None,'response_kind':'settings','open_api_key':True}
     from conversation_modes import work_recall_request
     from memory_archaeology import service as archaeology_service
-    archive=archaeology_service()
-    if archive and archive.enabled() and work_recall_request(text) and not any(payload.get(k) for k in ('screen_reaction','camera_reaction','screen_observation')):
+    archive=archaeology_service() if work_recall_request(text) else None
+    if archive and archive.enabled() and not any(payload.get(k) for k in ('screen_reaction','camera_reaction','screen_observation')):
         timeline=await run_in_threadpool(archive.recall,text,5)
         lines=[]
         for day in timeline['timeline']:
