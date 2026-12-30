@@ -4378,6 +4378,8 @@ def _agent_model_for(choice='current'):
                 try:candidates[row['id']]=_agent_model_for(row['id'])
                 except ValueError:continue
         return ModelChoice(runtime.store_path.parent/'model-routing.json').select('chat',candidates)[1]
+    if choice=='strata' and getattr(llm,'provider',None)=='strata':
+        return copy.copy(llm)
     if choice=='current':return llm
     if choice=='ollama' or (isinstance(choice,str) and choice.startswith('ollama:')):
         if not llm or getattr(llm,'tracking_only',False):raise ValueError('Local AI is unavailable while tracking-only mode is active.')
@@ -4415,7 +4417,10 @@ def _agent_provider_status():
     providers.extend({'id':'ollama:'+name,'label':'Local · '+name,'ready':usable} for name in names if name!=configured)
     providers.append({'id':'gemini','label':'Google Gemini · '+str(llm.gemini_model),'ready':bool(llm.gemini_api_key)})
     from cloud_api import PROVIDERS
+    if getattr(llm,'provider',None)=='strata':
+        providers.append({'id':'strata','label':'Strata · '+str(llm.cloud_model),'ready':True})
     for provider in PROVIDERS:
+        if provider=='strata' and getattr(llm,'provider',None)=='strata':continue
         cloud=_agent_cloud_choice(provider)
         if cloud:providers.append({'id':cloud['provider'],'label':('This PC · ' if cloud['local'] else 'Cloud · ')+cloud['provider']+' · '+cloud['model'],'ready':True})
     return providers

@@ -82,6 +82,18 @@ class CloudTests(unittest.TestCase):
                 self.assertEqual(client.post('/api/settings',json={'llm_provider':'auto','api_key':'sk-unknown'}).status_code,400)
                 self.assertEqual(client.post('/api/settings',json={'llm_provider':'anthropic'}).status_code,400)
 
+    def test_live_strata_and_gemini_remain_selectable_without_changing_chat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            model=LLM(Path(folder)/'memory.json')
+            model.provider='strata';model.cloud_model='local-test';model.gemini_api_key='fake'
+            with patch.object(app,'llm',model),patch.object(app,'get_settings',return_value={}), \
+                    patch.object(app,'_agent_cloud_choice',return_value=None),patch.object(app,'_agent_local_model_names',return_value=[]):
+                providers=app._agent_provider_status()
+                self.assertEqual([r['id'] for r in providers if r['ready'] and r['id']=='strata'],['strata'])
+                self.assertEqual(app._agent_model_for('gemini').provider,'gemini')
+                self.assertEqual(app._agent_model_for('strata').cloud_model,'local-test')
+                self.assertEqual(model.provider,'strata')
+
     def test_agent_planner_offers_only_cloud_providers_with_a_saved_key(self):
         settings={'llm_provider':'openrouter','cloud_model':'deepseek/deepseek-chat-v3','cloud_endpoint':'','cloud_vision':False,
                   'ollama_model':'qwen3:4b','ollama_models_folder':'','gemini_fallback_enabled':False,'ollama_context':4096,'local_timeout':20}
