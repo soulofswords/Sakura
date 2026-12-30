@@ -154,13 +154,6 @@ def release_local_models():
         moved.append('ollama is not running')
     except Exception as error:
         moved.append('ollama still holds the GPU (%s)' % _reason(error))
-    try:
-        from agent_local_ai import local_ai
-        resident = local_ai.loaded
-        local_ai.unload()
-        moved.append('sakura-native %s unloaded' % resident if resident else 'sakura-native held nothing on the GPU')
-    except Exception as error:
-        moved.append('sakura-native still holds the GPU (%s)' % _reason(error))
     return moved
 
 

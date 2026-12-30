@@ -152,6 +152,14 @@ def get_settings():
     default['selected_voice']=canonical_voice_id(default.get('selected_voice',DEFAULT_VOICE_ID))
     if default['avatar_voice_mode'] not in ('automatic', 'preset'):
         default['avatar_voice_mode'] = 'automatic'
+    # Do not rewrite old registrations or delete GGUFs. Only substitute a real
+    # installed tag when a pre-consolidation setting points to a retired worker.
+    if any(str(default.get(k, '')).startswith('sakura-native:') for k in ('ollama_model','game_ollama_model')):
+        tags = _agent_local_model_names(default)
+        if str(default['ollama_model']).startswith('sakura-native:'):
+            default['ollama_model'] = OLLAMA_MODEL if OLLAMA_MODEL in tags or not tags else tags[0]
+        if str(default.get('game_ollama_model')).startswith('sakura-native:'):
+            default['game_ollama_model'] = ''
     return default
 
 def save_settings(data: dict):
@@ -364,20 +372,11 @@ def switch_voice(preset_id):
 
 
 def selectable_models(settings=None):
-    """Every model this PC can answer with: installed Ollama tags plus Sakura-imported files.
-
-    Built from what is really on disk, because a name worth saying out loud is a name that loads.
-    """
+    """Return installed Ollama tags from the selected model folder."""
     from model_selection import label_of
     cfg = settings or get_settings()
     models = [{'name': name, 'label': label_of(name), 'engine': 'ollama'}
               for name in _agent_local_model_names(cfg)]
-    try:
-        from agent_local_ai import local_ai
-        models.extend({'name': item['name'], 'label': item['label'], 'engine': item['engine']}
-                      for item in local_ai.companion_models())
-    except (OSError, ValueError):
-        pass
     return models
 
 
@@ -493,7 +492,7 @@ async def lifespan(_app: FastAPI):
     async def configure_startup_local():
         # Start only the server in parallel. Weights wait for GPU and game checks.
         folder = cfg.get('ollama_models_folder')
-        if folder and os.environ.get('SAKURA_DESKTOP') == '1' and not cfg.get('ollama_model','').startswith('sakura-native:'):
+        if folder and os.environ.get('SAKURA_DESKTOP') == '1':
             from ollama_runtime import server_for_folder
             async def start_private():
                 try:
@@ -1444,17 +1443,9 @@ async def game_mode_cloud_fallback(payload: dict):
 
 
 def _unload_game_local_models():
-    if not llm or not getattr(llm, 'base_url', ''):
+    if not llm or llm.provider != 'ollama' or not getattr(llm, 'base_url', ''):
         return
     import requests
-    # A sakura-native model is its own llama-server process, so the Ollama calls below cannot
-    # dismiss it. Release it first, before this function's early returns, and never let a busy
-    # worker abort the handover — losing the switch is worse than losing one unload.
-    try:
-        from agent_local_ai import local_ai
-        local_ai.unload()
-    except Exception:
-        pass
     with llm._lock:
         try:
             probe = requests.get(llm.base_url + '/api/tags', timeout=(2, 5))
@@ -1477,7 +1468,7 @@ def _unload_game_local_models():
                 continue
             try:
                 response = requests.post(llm.base_url + '/api/generate',
-                    json={'model': model_name, 'keep_alive': 0, 'stream': False}, timeout=(3, 120))
+                    json={'model': model_name, 'keep_alive': 0, 'stream': False}, timeout=(3, 30))
                 if response.status_code != 404:
                     response.raise_for_status()
             except requests.RequestException:
@@ -2592,7 +2583,6 @@ async def update_app_settings(request: Request, payload: dict):
 @app.post('/api/ollama/models')
 async def local_models(payload: dict):
     from ollama_runtime import list_models, ensure_default_server
-    from agent_local_ai import local_ai
     folder=payload.get('folder', '')
     # The bundled Ollama is started lazily by the AI service, but the startup
     # chooser asks for installed models before any AI call. Start the default
@@ -2600,12 +2590,10 @@ async def local_models(payload: dict):
     # them again just because the service has not booted yet.
     if not folder:
         await run_in_threadpool(ensure_default_server)
-    native_models=local_ai.companion_models()
     try:
         models = await run_in_threadpool(list_models, folder)
-        return {'models': models,'native_models':native_models}
+        return {'models': models}
     except (ValueError, OSError) as exc:
-        if native_models:return {'models':[],'native_models':native_models,'warning':str(exc)}
         return JSONResponse({'error': str(exc)}, 400)
 
 @app.get('/api/ollama/manager')
@@ -2701,8 +2689,6 @@ def get_vision_status():
 def _vision_status():
     if llm is None:
         return {'ready': False, 'model': '', 'message': 'Start Companion AI to use vision.'}
-    if llm.native_camera_model():
-        return {'ready': True, 'model': llm.model, 'message': 'Your loaded local model supports vision.'}
     if llm and llm.provider not in ('ollama','gemini'):
         return {'ready':bool(llm.cloud_api_key) and llm.cloud_vision,'model':llm.cloud_model,
                 'message':'Cloud image support follows your selected model. Enable images only for vision-capable models in Settings > AI.'}
@@ -3508,7 +3494,7 @@ async def _answer_chat(payload: dict):
             if not base64.b64decode(image,validate=True).startswith(b'\xff\xd8\xff'):raise ValueError()
         except (ValueError,binascii.Error):
             return JSONResponse({'error':'Take a fresh camera image first.'},400)
-        if llm is None or (llm.native_camera_model() is None and not (await run_in_threadpool(get_vision_status))['ready']):
+        if llm is None or not (await run_in_threadpool(get_vision_status))['ready']:
             return JSONResponse({'error':'Load a vision model in Companion on the PC. For Sakura Local AI, load its matching vision projector.'},503)
         try:
             answer=await run_in_threadpool(llm.answer_camera_question,image,text,payload.get('camera_context'))
@@ -4386,13 +4372,11 @@ def _agent_model_for(choice='current'):
     if choice=='auto':
         from model_choice import ModelChoice
         from agent_runtime import runtime
-        from agent_local_ai import local_ai
         candidates={}
         for row in _agent_provider_status():
             if row.get('ready') and row.get('id')!='auto':
                 try:candidates[row['id']]=_agent_model_for(row['id'])
                 except ValueError:continue
-        if local_ai.status().get('loaded'):candidates['sakura-native']=local_ai
         return ModelChoice(runtime.store_path.parent/'model-routing.json').select('chat',candidates)[1]
     if choice=='current':return llm
     if choice=='ollama' or (isinstance(choice,str) and choice.startswith('ollama:')):
@@ -4401,7 +4385,7 @@ def _agent_model_for(choice='current'):
         if choice.startswith('ollama:'):
             model_name=choice.partition(':')[2]
             if model_name not in _agent_local_model_names(cfg):raise ValueError('That local model is not installed in Sakura’s selected Ollama folder. Refresh the Agent and choose an installed model.')
-        if not cfg.get('ollama_models_folder','').strip() and not str(model_name).startswith('sakura-native:'):
+        if not cfg.get('ollama_models_folder','').strip():
             from ollama_runtime import ensure_default_server
             if not ensure_default_server(retry=True):
                 raise ValueError('Ollama could not start. Check that Ollama is installed or select the model folder in Local AI.')
@@ -4436,6 +4420,27 @@ def _agent_provider_status():
         if cloud:providers.append({'id':cloud['provider'],'label':('This PC · ' if cloud['local'] else 'Cloud · ')+cloud['provider']+' · '+cloud['model'],'ready':True})
     return providers
 
+def _complete_ollama_manifest(store, manifest):
+    """Reject orphaned tags without loading weights or starting a server."""
+    import json
+    try:
+        if manifest.stat().st_size > 4 * 1024 * 1024:
+            return False
+        data = json.loads(manifest.read_bytes())
+        if not isinstance(data['layers'], list) or not data['layers']:
+            return False
+        for entry in [data['config'], *data['layers']]:
+            digest = entry['digest']
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+                return False
+            blob = store / 'blobs' / digest.replace(':', '-')
+            if not blob.is_file() or blob.stat().st_size != entry['size']:
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _agent_local_model_names(settings):
     from ollama_runtime import default_models_store
     folder=Path(settings.get('ollama_models_folder') or default_models_store()).expanduser()
@@ -4449,7 +4454,10 @@ def _agent_local_model_names(settings):
             library=next((index for index,part in enumerate(parts) if part=='library'),None)
             if library is None or len(parts)<library+3:continue
             model='/'.join(parts[library+1:-1]);tag=parts[-1]
-            if model and re.fullmatch(r'[A-Za-z0-9._-]{1,100}',tag) and not re.fullmatch(r'[a-f0-9]{64}',tag):names.add(model+':'+tag)
+            if (model and re.fullmatch(r'[A-Za-z0-9._-]{1,100}',tag)
+                    and not re.fullmatch(r'[a-f0-9]{64}',tag)
+                    and _complete_ollama_manifest(folder, manifest)):
+                names.add(model+':'+tag)
     return sorted(names,key=str.casefold)
 
 def _agent_voice_transcribe(audio):

@@ -81,11 +81,6 @@ class AddressTests(unittest.TestCase):
 class GpuHandoffTests(unittest.TestCase):
     """The report has to say what actually moved, because a false claim here becomes an out-of-memory later."""
 
-    def setUp(self):
-        native = patch('agent_local_ai.local_ai.unload')
-        native.start()
-        self.addCleanup(native.stop)
-
     def test_only_a_model_ollama_reports_resident_is_asked_to_leave(self):
         answers = {'models': [{'name': 'qwen3-vl:4b-instruct', 'size_vram': 4000000000}, {'name': '', 'size_vram': 0}]}
         with patch.object(cf.requests, 'get', return_value=Mock(json=Mock(return_value=answers))) as get, \
@@ -109,12 +104,11 @@ class GpuHandoffTests(unittest.TestCase):
         post.assert_not_called()
         self.assertIn('ollama held nothing on the GPU', moved)
 
-    def test_a_native_model_still_generating_is_reported_instead_of_swallowed(self):
+    def test_does_not_contact_retired_worker(self):
         with patch.object(cf.requests, 'get', return_value=Mock(json=Mock(return_value={'models': []}))), \
-             patch.object(cf.requests, 'post'), \
-             patch('agent_local_ai.local_ai.unload', side_effect=ValueError('Wait for generation to finish before unloading.')):
-            moved = cf.release_local_models()
-        self.assertTrue(any(item.startswith('sakura-native still holds the GPU') for item in moved), moved)
+             patch('agent_local_ai.local_ai.unload') as unload:
+            cf.release_local_models()
+        unload.assert_not_called()
 
 
 class RuntimeTests(unittest.TestCase):

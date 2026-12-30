@@ -1,35 +1,25 @@
-/* Agent-only native inference and exact recurring workflow controls. */
+/* Ollama selection and exact recurring workflow controls. */
 window.installAgentWorkspace=({api,perform,refresh,renderRun,selectedRun,announce})=>{
  const $=id=>document.getElementById(id);
  const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
  const button=(text,fn)=>{const b=node('button',text);b.type='button';b.onclick=()=>perform(fn);return b;};
  const section=node('section');section.className='card';section.id='agent-local-ai';
- section.innerHTML=`<h2>Sakura Local AI</h2><p>Run models inside Sakura. No separate AI app is required. Powered by llama.cpp or Colibri (MIT). Model licenses and hardware requirements vary.</p>
- <label>Engine to install<select id="native-engine"><option value="cuda">llama.cpp · CUDA (NVIDIA RTX)</option><option value="vulkan">llama.cpp · Vulkan (NVIDIA / AMD / Intel)</option><option value="colibri">Colibri · Qwen MoE · Vulkan</option></select></label><div class="row"><button id="native-runtime">Install inference engine · ~37 MB</button><button id="native-refresh">Refresh models</button></div><p id="native-status" role="status">Checking local runtime…</p><progress id="native-progress" max="100" hidden style="width:100%"></progress>
- <details><summary>Find and download GGUF models</summary><label>Search by name<input id="native-query" type="search" placeholder="Qwen, Gemma, Llama…"></label><button id="native-search">Search models</button><div id="native-results"></div><div id="native-files"></div></details>
- <section><h3>Check your own model folder</h3><label>Full folder path<input id="native-folder" placeholder="F:\\Models\\MyModel"></label><button id="native-check-folder">Check model folder</button><p id="native-folder-status" role="status"></p><div id="native-folder-results"></div><p class="muted">Identifies weights from local metadata. Adding registers files in place; use Load model to verify execution and available memory.</p></section><details><summary>Add weights already on this PC</summary><label>Full weights file path<input id="native-path" placeholder="C:\\Models\\model.gguf"></label><label>Name (optional)<input id="native-name"></label><label><input id="native-is-projector" type="checkbox" style="width:auto"> Vision projector (mmproj)</label><button id="native-import">Add local file</button><p class="muted">Registered in place. Original files are never deleted by Sakura. GGUF weights stored under another extension are supported too.</p></details>
- <details><summary>Add a Colibri model folder</summary><p>Qwen3.6-35B-A3B uses a converted Colibri container (~23 GB); choose its folder with qwen36_meta.json and tokenizer. Qwen3.8 Flash Next needs its complete safetensors folder (~186 GB), tokenizer and shard index. RAM needs vary with the model and expert cache. Registering it does not copy or download weights. Colibri v2.0.0 uses Vulkan for this model on Windows; its Windows CUDA package does not include qwen38.</p><label>Model folder<input id="colibri-path" placeholder="F:\\Models\\Qwen3.8-Flash-Next-FP8"></label><button id="colibri-import">Add Colibri model folder</button></details><label>Installed model<select id="native-model"></select></label><label>Vision projector<select id="native-projector"><option value="">Text only</option></select></label><p class="muted">For images, choose a compatible vision model and its matching projector from the same release. Text weights alone do not enable vision.</p>
- <label>Acceleration<select id="native-backend"><option value="auto">Auto · CUDA if installed (GGUF); Vulkan (Colibri)</option><option value="cuda">CUDA · GGUF models</option><option value="vulkan">Vulkan</option><option value="cpu">CPU only</option></select></label><div class="row"><label>Context tokens<input id="native-context" type="number" min="512" max="32768" value="4096"></label><label>GPU layers<input id="native-gpu" type="number" min="0" max="999" value="999"></label></div><p class="muted">999 GPU layers requests full GPU offload for GGUF models; reduce if VRAM is insufficient. 0 uses CPU. Colibri manages its own expert cache. Context and vision also consume memory; download size is not the full runtime requirement.</p>
- <div class="row"><button id="native-load">Load model</button><button id="native-unload">Unload</button><button id="native-remove">Remove from library</button><button id="native-delete">Delete downloaded weights</button></div>
- <h3 style="margin-top:20px">Local chat</h3><div id="native-chat-log" role="log"></div><label>Message<textarea id="native-message" placeholder="Chat with your loaded model…"></textarea></label><label>Image (optional)<input id="native-image" type="file" accept="image/png,image/jpeg,image/webp"></label><div class="row"><button id="native-send">Send</button><button id="native-clear">New conversation</button></div>`;
+ section.innerHTML='<h2>Local AI · Ollama</h2><p>Choose your local model in Tasks. Manage downloads and GGUF imports in Settings → Local AI.</p><p id="native-status" role="status"></p><button id="native-refresh">Refresh models</button>';
  document.querySelector('main').prepend(section);
- const placement=node('details');placement.innerHTML='<summary>GPU placement · LLM and voice conversion</summary><p>llama.cpp can split layers across selected devices of the chosen backend. RVC runs in a separate process on its selected CUDA or DirectML device. This does not combine Vulkan and DirectML into one memory pool. Colibri keeps its own placement.</p><button type="button" id="native-device-refresh">Discover GPU devices</button><label>LLM devices (leave unselected for automatic)<select multiple size="4" id="native-devices"></select></label><label>RVC device<select id="rvc-device"><option value="auto">Automatic</option><option value="cpu">CPU</option></select></label><button type="button" id="rvc-device-save">Save RVC device</button><p id="native-device-status" role="status"></p>';
- $('native-backend').closest('label').after(placement);
+ const placement=node('details');
+ placement.innerHTML='<summary>Voice conversion device</summary><button type="button" id="native-device-refresh">Discover GPU devices</button><label>RVC device<select id="rvc-device"><option value="auto">Automatic</option><option value="cpu">CPU</option></select></label><button type="button" id="rvc-device-save">Save RVC device</button><p id="native-device-status" role="status"></p>';
+ section.append(placement);
  const strata=node('section');strata.id='agent-strata';
  strata.innerHTML=`<h3>Strata</h3><p>Connect Sakura's Agent to the Strata desktop app on this PC. Connecting releases Sakura's local models first, so Strata can run with its own. ComfyUI and Strata cannot both hold the GPU, so a connect is refused while ComfyUI is rendering; chat and agent steps fall back to your saved Gemini or other API keys when Strata is unavailable.</p><div class="row"><button type="button" id="strata-connect">Connect to Strata</button><button type="button" id="strata-disconnect">Disconnect Strata</button><button type="button" id="strata-refresh">Refresh status</button></div><p id="strata-state" role="status">Checking Strata…</p>`;
- $('native-backend').closest('label').after(strata);
+ section.append(strata);
  const strataText=d=>{const running=!!(d.running??d.strata_running);const head=d.ok===false?'Strata was not connected.':(running?'Strata is running on this PC.':'Strata is not running on this PC yet.');return head+(d.chat_on_strata?' Chat runs on Strata\'s model.':'')+(d.message?'\n'+d.message:(d.note?'\n'+d.note:''))+((d.released||[]).length?'\nGPU hand-off: '+d.released.join('; '):'');};
  const strataState=async()=>{try{$('strata-state').textContent=strataText(await api('strata'));}catch(error){$('strata-state').textContent=error.message;}};
  $('strata-connect').onclick=()=>perform(async()=>{const d=await api('strata/connect',{});$('strata-state').textContent=strataText(d);await localState();await refresh();});
  $('strata-disconnect').onclick=()=>perform(async()=>{await api('strata/disconnect',{});$('strata-state').textContent='Disconnected from Strata. The previous provider is restored.';await localState();await refresh();});
  $('strata-refresh').onclick=()=>perform(strataState);
  void strataState();
- $('native-backend').addEventListener('change',()=>{$('native-devices').replaceChildren();});
  $('native-device-refresh').onclick=()=>perform(async()=>{
-  const backend=$('native-backend').value==='auto'?(data?.runtimes?.cuda?'cuda':'vulkan'):$('native-backend').value;
-  if(backend==='cpu')throw Error('Select CUDA or Vulkan to discover GPUs.');
-  const llm=await api('local-ai/devices?backend='+encodeURIComponent(backend));$('native-devices').replaceChildren(...llm.devices.map(d=>new Option(d.id+' · '+d.name,d.id)));
-  const rvc=await api('rvc-devices');$('rvc-device').replaceChildren(...rvc.devices.map(d=>new Option(d.name,d.id)));$('rvc-device').value=rvc.selected||'auto';$('native-device-status').textContent=llm.message+' '+rvc.message;
+  const rvc=await api('rvc-devices');$('rvc-device').replaceChildren(...rvc.devices.map(d=>new Option(d.name,d.id)));$('rvc-device').value=rvc.selected||'auto';$('native-device-status').textContent=rvc.message;
  });
  $('rvc-device-save').onclick=()=>perform(async()=>{$('native-device-status').textContent=(await api('rvc-devices',{device:$('rvc-device').value})).message;});
  const automation=node('section');automation.className='card';automation.id='agent-automations';
@@ -45,52 +35,11 @@ window.installAgentWorkspace=({api,perform,refresh,renderRun,selectedRun,announc
  navigation.append(button('Tasks',async()=>view('tasks')),button('Local AI',async()=>{view('local');await localState();}),button('Automations',async()=>{view('automations');await refresh();}));
  for(const [index,key]of ['tasks','local','automations'].entries())navigation.children[index].dataset.workspaceView=key;
  document.querySelector('main').prepend(navigation);view('tasks');
- let data=null,history=[],poll=null;
- function choices(select,rows,empty){const previous=select.value;select.replaceChildren();if(empty){const o=node('option',empty);o.value='';select.append(o);}for(const row of rows){const o=node('option',row.name+' · '+(row.bytes/1073741824).toFixed(2)+' GiB');o.value=row.id;select.append(o);}if(rows.some(x=>x.id===previous))select.value=previous;}
  async function localState(){
-  const previous=data;data=await api('local-ai');choices($('native-model'),data.models.filter(m=>!m.projector));choices($('native-projector'),data.models.filter(m=>m.projector),'Text only');
-  $('native-runtime').textContent=data.runtime_installed?'Reinstall inference engine':'Install inference engine · ~37 MB';
-  const active=data.models.find(m=>m.id===data.loaded);$('native-status').textContent=(active?'Loaded: '+active.name+' · '+(data.backend||data.engine)+'. ':'No model loaded. ')+(data.job?.message||'');
-  const progress=$('native-progress');progress.hidden=!data.job?.running;if(Number.isFinite(data.job?.percent))progress.value=data.job.percent;else progress.removeAttribute('value');
-  clearTimeout(poll);if(data.job?.running)poll=setTimeout(()=>localState().catch(error=>{$('native-status').textContent=error.message;}),1500);
-  else if(previous?.job?.running)await refresh();
-  void strataState();
+  const {models}=await api('local-ai');
+  $('native-status').textContent=models.map(item=>item.label).join(' · ')||'No installed Ollama models found.';
  }
  $('native-refresh').onclick=()=>perform(async()=>{await localState();await refresh();});
- $('native-runtime').onclick=()=>perform(async()=>{const selected=$('native-engine').value;await api('local-ai/runtime',{engine:selected==='colibri'?'colibri':'llama.cpp',backend:selected==='colibri'?'vulkan':selected});await localState();});
- $('colibri-import').onclick=()=>perform(async()=>{await api('local-ai/colibri/import',{path:$('colibri-path').value});await localState();});
- $('native-check-folder').onclick=()=>perform(async()=>{
-  const box=$('native-folder-results');box.replaceChildren();$('native-folder-status').textContent='Checking model metadata...';
-  try{
-   const result=await api('local-ai/inspect',{path:$('native-folder').value});
-   $('native-folder-status').textContent=result.models.length+' model file/folder result(s). '+(result.warnings||[]).join(' ');
-   if(!result.models.length)box.append(node('p','No supported weights or model configuration found. Choose the folder containing your GGUF files or config.json.'));
-   for(const model of result.models){const row=node('section');row.className='connection';row.append(node('h3',model.name),node('p',[model.format,model.architecture,model.size_label,model.bytes?(model.bytes/1073741824).toFixed(2)+' GiB':''].filter(Boolean).join(' · ')),node('p',model.status+': '+model.message),node('p',model.path));
-    if(model.can_add)row.append(button(model.projector?'Add vision projector':'Add model',async()=>{await api('local-ai/import-detected',{path:model.path});await localState();$('native-folder-status').textContent='Added '+model.name+' to your installed models.';}));box.append(row);
-   }
-  }catch(error){$('native-folder-status').textContent=error.message;throw error;}
- });
- $('native-import').onclick=()=>perform(async()=>{await api('local-ai/import',{path:$('native-path').value,name:$('native-name').value,projector:$('native-is-projector').checked});await localState();});
- $('native-search').onclick=()=>perform(async()=>{
-  const result=await api('local-ai/search?q='+encodeURIComponent($('native-query').value));const box=$('native-results');box.replaceChildren();$('native-files').replaceChildren();
-  if(!result.models.length)box.append(node('p','No GGUF repositories matched. Try another model name.'));
-  for(const item of result.models)box.append(button(item.repo,async()=>{
-   const result=await api('local-ai/files?repo='+encodeURIComponent(item.repo));const files=$('native-files');files.replaceChildren();files.append(node('h3',item.repo),node('p','License: '+String(result.license)+'. Choose weights/quantization; projectors are separate.'));
-   if(!result.files.length)files.append(node('p','No checksum-verifiable GGUF files listed. Add local weights instead.'));
-   for(const file of result.files){const row=node('div');row.className='connection';row.append(node('p',file.file+' · '+(file.bytes/1073741824).toFixed(2)+' GiB'+(file.projector?' · vision projector':'')));
-    const download=button(file.split?'Split set unsupported':'Download',async()=>{if(file.split)throw Error('Choose a single-file quantization.');await api('local-ai/download',{repo:item.repo,file:file.file});await localState();});download.disabled=file.split;row.append(download);files.append(row);}
-  }));
- });
- $('native-load').onclick=()=>perform(async()=>{await api('local-ai/load',{id:$('native-model').value,projector:data?.models.find(m=>m.id===$('native-model').value)?.engine==='colibri'?'':$('native-projector').value,context:Number($('native-context').value),gpu_layers:Number($('native-gpu').value),backend:$('native-backend').value,devices:[...$('native-devices').selectedOptions].map(o=>o.value)});await localState();});
- $('native-unload').onclick=()=>perform(async()=>{await api('local-ai/unload',{});await localState();await refresh();});
- for(const [id,erase]of [['native-remove',false],['native-delete',true]])$(id).onclick=()=>perform(async()=>{if(erase&&!confirm('Delete selected Sakura-downloaded weights from disk? Imported originals cannot be deleted here.'))return;await api('local-ai/models/'+encodeURIComponent($('native-model').value)+'?delete='+erase,undefined,'DELETE');await localState();});
- $('native-clear').onclick=()=>{history=[];$('native-chat-log').replaceChildren();};
- $('native-send').onclick=()=>perform(async()=>{
-  const text=$('native-message').value.trim();if(!text)throw Error('Enter a message.');let content=text;
-  const file=$('native-image').files?.[0];if(file){if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>4000000)throw Error('Choose a PNG, JPG or WebP under 4 MB.');const url=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});content=[{type:'text',text},{type:'image_url',image_url:{url}}];}
-  const next=[...history,{role:'user',content}].slice(-20);const result=await api('local-ai/chat',{messages:next});history=[...next,{role:'assistant',content:result.text}];
-  $('native-chat-log').append(node('p','You: '+text),node('p','Sakura: '+result.text));$('native-message').value='';$('native-image').value='';announce(result.text);
- });
  $('automation-trigger-kind').onchange=()=>{$('automation-wallclock').hidden=$('automation-trigger-kind').value!=='wallclock';};
  $('automation-create').onclick=()=>perform(async()=>{const run=selectedRun();if(!run)throw Error('Select a completed task first.');const payload={run_id:run.id,name:$('automation-name').value,minutes:Number($('automation-interval').value),approved:$('automation-consent').checked,mode:$('automation-mode').value};if($('automation-trigger-kind').value==='wallclock')payload.schedule={time:$('automation-time').value,timezone:$('automation-timezone').value.trim(),weekdays:$('automation-days').value.split(',').map(x=>Number(x.trim()))};const watch=$('automation-watch-path').value.trim();if($('automation-trigger-kind').value==='file_change'){if(!watch)throw Error('Enter the workspace path to watch.');payload.event={path:watch,min_seconds:60};}await api('automations',payload);$('automation-consent').checked=false;await refresh();});
  function render(items,library){
@@ -103,6 +52,6 @@ window.installAgentWorkspace=({api,perform,refresh,renderRun,selectedRun,announc
   }
  }
  void localState().catch(error=>{$('native-status').textContent=error.message;});
- const timer=setInterval(()=>{if(!document.hidden)refresh().catch(()=>{});},15000);window.addEventListener('pagehide',()=>{clearInterval(timer);clearTimeout(poll);},{once:true});
+ const timer=setInterval(()=>{if(!document.hidden)refresh().catch(()=>{});},15000);window.addEventListener('pagehide',()=>{clearInterval(timer);},{once:true});
  return {render,refresh:localState};
 };

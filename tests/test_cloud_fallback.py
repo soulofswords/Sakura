@@ -87,7 +87,7 @@ class CloudFallbackTests(unittest.TestCase):
             with patch('cloud_api.request', side_effect=CloudLimit('quota')), \
                  patch('credentials.saved_cloud_keys', return_value=[('gemini', 'gemini-key')]), \
                  patch.object(llm, '_request_gemini', side_effect=CloudLimit('quota')), \
-                 patch.object(llm, '_colibri_reply') as colibri, \
+                 patch('agent_local_ai.local_ai.request_model') as colibri, \
                  patch('llm.requests.post') as post:
                 with self.assertRaises(CloudLimit):
                     llm._request_raw([{'role': 'user', 'content': 'What colour do I like?'}])

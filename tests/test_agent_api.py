@@ -17,9 +17,8 @@ class AgentAPITests(unittest.TestCase):
         runtime=AgentRuntime(Connections(Path(self.folder.name)/'connections.json'));self.runtime=runtime
         patcher=patch('agent_api.runtime',runtime);patcher.start();self.addCleanup(patcher.stop)
         approval=patch('agent_api.native_confirm',return_value=True);self.native_approval=approval.start();self.addCleanup(approval.stop)
-        status=patch('agent_local_ai.local_ai.status',return_value={'loaded':'test-model','engine':'test'})
-        status.start();self.addCleanup(status.stop)
-        app=FastAPI();app.include_router(agent_router(lambda:Mock()))
+        self.get_model = Mock(return_value=Mock())
+        app=FastAPI();app.include_router(agent_router(self.get_model))
         self.client=TestClient(app,base_url='http://127.0.0.1:8790',client=('127.0.0.1',35000))
         self.token=re.search(r"const token='([^']+)'",self.client.get('/agent').text)[1]
         self.headers={'X-Sakura-Agent':self.token}
@@ -90,12 +89,14 @@ class AgentAPITests(unittest.TestCase):
             response=self.client.post('/api/agent/library-sync/run',headers=self.headers,json={'approved':True,**extra})
             self.assertEqual(response.status_code,400)
 
-    def test_native_planner_does_not_call_external_provider_getter(self):
+    def test_legacy_planner_uses_configured_ollama(self):
         with patch('agent_api.runtime.plan',return_value={'ok':True}) as plan:
             response=self.client.post('/api/agent/tasks/example/plan',headers=self.headers,json={'provider':'sakura-native'})
-        from agent_local_ai import local_ai
         self.assertEqual(response.status_code,200)
-        self.assertIs(plan.call_args.args[1],local_ai)
+        self.get_model.assert_any_call('ollama')
+        self.assertIs(plan.call_args.args[1],self.get_model.return_value)
+        for route in ['runtime', 'load', 'chat']:
+            self.assertEqual(self.client.post('/api/agent/local-ai/'+route,headers=self.headers,json={}).status_code,410)
     def test_plan_and_resume_carry_several_skills_and_an_empty_choice(self):
         with patch('agent_api.runtime.plan',return_value={'ok':True}) as plan:
             for payload,expected in (({'skill':['clone-and-build','readme-summary']},['clone-and-build','readme-summary']),

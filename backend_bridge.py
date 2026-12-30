@@ -341,7 +341,7 @@ def install_unity_lifecycle(module, source=None):
             if state != 'translate':
                 return {'state':state}
             vision = getattr(module, 'llm', None)
-            if vision is None or (vision.native_camera_model() is None and not (await asyncio.to_thread(module.get_vision_status))['ready']):
+            if vision is None or not (await asyncio.to_thread(module.get_vision_status))['ready']:
                 return JSONResponse({'error':'Select and load a vision-capable AI model, then restart translation.'}, 503)
             if not current():
                 return {'state':'stopped'}

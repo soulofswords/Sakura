@@ -417,7 +417,7 @@ async function scanLocalModels() {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
         updateLocalModelChoices(data);
-        const names=[...data.models.map(m=>m.name),...(data.native_models||[]).map(m=>m.label)];
+        const names=data.models.map(m=>m.name);
         status.textContent = names.length ? `Available: ${names.join(', ')}` : 'No local models found.';
     } catch (error) { status.textContent = error.message; }
 }

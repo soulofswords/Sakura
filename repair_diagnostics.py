@@ -356,12 +356,8 @@ def engines(include_http=True):
     """Local speech, voice-changer and inference state, read without starting anything."""
     summary = {}
     try:
-        from agent_local_ai import local_ai
-        status = local_ai.status()
-        summary['inference'] = {'models': len(status.get('models') or []), 'loaded': status.get('loaded'),
-                                'job_running': bool((status.get('job') or {}).get('running')),
-                                'engine': status.get('engine'), 'backend': status.get('backend'),
-                                'runtimes': status.get('runtimes')}
+        from ollama_runtime import _bundled_executable
+        summary['inference'] = {'engine': 'ollama', 'installed': bool(_bundled_executable())}
     except Exception as error:
         summary['inference'] = {'error': type(error).__name__}
     try:

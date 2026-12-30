@@ -955,11 +955,9 @@
                         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px">
                             <button type="button" id="qwen-2b-btn">Qwen 2B · Laptop</button>
                             <button type="button" id="qwen-4b-btn">Qwen 4B · Higher quality</button>
-                            <button type="button" id="qwen-native-btn" hidden>Qwen 3.6 · Colibri</button>
                         </div>
                         <datalist id="ollama-model-options"></datalist>
                         <datalist id="universal-model-options"></datalist>
-                        <p id="native-model-requirements" class="modal-hint" hidden>Qwen 3.6 · Colibri: a more capable option for demanding text tasks than Qwen3-VL 4B, with much higher resource use. Reference PC: RTX 3080 (12 GB VRAM). Plan for around 10 GB VRAM and 24 GB system RAM; 32 GB RAM recommended. These are estimates; context, avatar and other apps change usage. Speed and answer quality vary. Screen and camera images still use your separate vision model.</p>
                         <span id="ollama-scan-status" class="modal-hint" role="status"></span>
                     </div>
                     <div class="setting-group">
@@ -999,7 +997,7 @@
                         <label class="toggle-label"><input id="gemini-fallback" type="checkbox">Allow cloud fallback for text only (screen and camera stay local)</label>
                         <label for="local-timeout">Wait for local reply (seconds):</label>
                         <input id="local-timeout" type="number" min="5" max="120" value="20">
-                        <span class="modal-hint">Tries each saved cloud API key in turn. If a provider reports a rate or quota limit, answers on your imported Colibri local model instead.</span>
+                        <span class="modal-hint">Tries each saved cloud API key in turn. Text answers only; screen and camera images stay local.</span>
                     </div>
                 </div>
                 <div id="gemini-settings" class="hidden">

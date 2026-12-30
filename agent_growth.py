@@ -5,7 +5,7 @@ from model_choice import ModelChoice
 from personal_features import features
 
 
-def install(router,guard,call,consent,runtime,model_getter,local_ai,provider_status):
+def install(router,guard,call,consent,runtime,model_getter,provider_status):
     folders=FolderKnowledge(runtime.store_path.parent/'knowledge-folders.json',runtime.knowledge)
     routing=ModelChoice(runtime.store_path.parent/'model-routing.json')
     from speaker_profiles import speaker_service
@@ -17,35 +17,22 @@ def install(router,guard,call,consent,runtime,model_getter,local_ai,provider_sta
             if item.get('ready') and item.get('id')!='auto':
                 try:output[item['id']]=await call(model_getter,item['id'])
                 except ValueError:continue
-        native_status=await call(local_ai.status)
-        if native_status.get('loaded'):
-            output['sakura-native']=local_ai
-            if native_status.get('engine')=='colibri':output['colibri']=local_ai
         return output
     async def choose(choice,category='coding'):
         if choice=='auto':return routing.select(category,await models())[1]
-        if choice in ('sakura-native','colibri'):
-            status=await call(local_ai.status)
-            if not status.get('loaded'):raise ValueError('Load a model in Sakura Local AI first.')
-            if choice=='colibri' and status.get('engine')!='colibri':raise ValueError('Colibri needs a loaded Qwen3.6 or Qwen3.8 model; choose one in the Local AI panel.')
-            return local_ai
+        if choice in ('sakura-native', 'colibri'):
+            choice = 'ollama'
         return await call(model_getter,choice)
     def choose_sync(choice='current'):
         if choice!='auto':
-            if choice in ('sakura-native','colibri'):
-                status=local_ai.status()
-                if not status.get('loaded'):raise ValueError('Load a model in Sakura Local AI first.')
-                if choice=='colibri' and status.get('engine')!='colibri':raise ValueError('Colibri needs a loaded Qwen3.6 or Qwen3.8 model; choose one in the Local AI panel.')
-                return local_ai
+            if choice in ('sakura-native', 'colibri'):
+                choice = 'ollama'
             return model_getter(choice)
         available={}
         for row in (provider_status() if provider_status else [])[:10]:
             if row.get('ready') and row.get('id')!='auto':
                 try:available[row['id']]=model_getter(row['id'])
                 except ValueError:continue
-        if local_ai.status().get('loaded'):
-            available['sakura-native']=local_ai
-            if local_ai.status().get('engine')=='colibri':available['colibri']=local_ai
         return routing.select('coding',available)[1]
 
     @router.get('/api/agent/speakers',dependencies=guard)

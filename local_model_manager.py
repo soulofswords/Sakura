@@ -191,7 +191,7 @@ def translation_engine(model, configured_status, settings):
     """Keep the current AI route when it handles images; otherwise reuse an installed local vision model."""
     if model is None or getattr(model, "tracking_only", False):
         return None
-    if model.native_camera_model() or configured_status.get("ready"):
+    if configured_status.get("ready"):
         return model
 
     from copy import copy

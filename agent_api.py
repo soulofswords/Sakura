@@ -34,7 +34,6 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
     from agent_imports import AgentImports
     imports=AgentImports(runtime)
     from agent_automations import AgentAutomations
-    from agent_local_ai import local_ai
     from agent_library_owner import owner_library
     owner_library.enabled=enabled
     automations=AgentAutomations(runtime,enabled,model_getter)
@@ -108,10 +107,6 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
             raise HTTPException(400,message) from None
     guard=[Depends(authorize)]
 
-    @router.get('/api/agent/local-ai/devices',dependencies=guard)
-    async def local_ai_devices(backend:str='vulkan'):
-        return await call(local_ai.devices,backend)
-
     @router.get('/api/agent/rvc-devices',dependencies=guard)
     async def rvc_devices():
         import gpu_routing
@@ -140,7 +135,7 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
             raise HTTPException(403,'The native approval was rejected. Nothing was executed.')
 
     from agent_growth import install as install_growth
-    choose_model,choose_planner=install_growth(router,guard,call,consent,runtime,model_getter,local_ai,provider_status)
+    choose_model,choose_planner=install_growth(router,guard,call,consent,runtime,model_getter,provider_status)
 
     automations.planner_getter=choose_planner
 
@@ -231,9 +226,6 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
     async def state():
         from agent_starter_skills import describe
         providers=await call(provider_status) if provider_status else []
-        native=await call(local_ai.status)
-        providers=[{'id':'sakura-native','label':'Sakura Local AI · '+(native['loaded'] or 'load a model'),'ready':bool(native['loaded'])},
-                   {'id':'colibri','label':'Colibri · Qwen MoE','ready':bool(native.get('loaded') and native.get('engine')=='colibri')},*providers]
         return {'connections':runtime.connections.public(),'tools':runtime.catalog(),
                 'providers':[{'id':'auto','label':'Auto · measured model routing','ready':True},*providers],'automations':automations.list(),'library_sync':owner_library.status(),
                 'skills':describe(await call(runtime.skills.list)),'learning':await call(runtime.learning.status),
@@ -471,39 +463,17 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
     @router.post('/api/agent/automations/{identifier}/run',dependencies=guard)
     async def automation_run(identifier:str):return await call(automations.execute,identifier)
 
-    @router.get('/api/agent/local-ai',dependencies=guard)
-    async def local_ai_state():return local_ai.status()
+    # Older clients may still offer the retired standalone runtime. Keep the
+    # same authorization boundary and never start a second inference server.
+    @router.get('/api/agent/local-ai', dependencies=guard)
+    async def local_ai_state():
+        rows = await call(provider_status) if provider_status else []
+        return {'engine': 'ollama', 'models': [r for r in rows if r.get('ready') and (r['id'] == 'ollama' or r['id'].startswith('ollama:'))],
+                'message': 'Use Settings > Local AI to import and manage Ollama models.'}
 
-    @router.get('/api/agent/local-ai/search',dependencies=guard)
-    async def local_ai_search(q:str):return await call(local_ai.search,q)
-
-    @router.get('/api/agent/local-ai/files',dependencies=guard)
-    async def local_ai_files(repo:str):return await call(local_ai.files,repo)
-
-    @router.post('/api/agent/local-ai/runtime',dependencies=guard)
-    async def local_ai_runtime(payload:dict):return await call(local_ai.install_runtime,payload.get('backend','vulkan'),payload.get('engine','llama.cpp'))
-
-    @router.post('/api/agent/local-ai/download',dependencies=guard)
-    async def local_ai_download(payload:dict):return await call(local_ai.download,payload.get('repo'),payload.get('file'))
-
-    @router.post('/api/agent/local-ai/import',dependencies=guard)
-    async def local_ai_import(payload:dict):return await call(local_ai.import_file,payload.get('path'),payload.get('name',''),payload.get('projector',False))
-
-    @router.post('/api/agent/local-ai/colibri/import',dependencies=guard)
-    async def local_ai_colibri_import(payload:dict):return await call(local_ai.import_colibri,payload.get('path'),payload.get('name',''))
-
-    @router.post('/api/agent/local-ai/inspect',dependencies=guard)
-    async def local_ai_inspect(payload:dict):return await call(local_ai.inspect_folder,payload.get('path'))
-
-    @router.post('/api/agent/local-ai/import-detected',dependencies=guard)
-    async def local_ai_import_detected(payload:dict):return await call(local_ai.import_detected,payload.get('path'))
-
-    @router.post('/api/agent/local-ai/load',dependencies=guard)
-    async def local_ai_load(payload:dict):return await call(local_ai.load,payload.get('id'),payload.get('projector',''),payload.get('context',4096),payload.get('gpu_layers',0),payload.get('backend','auto'),payload.get('devices',[]))
-
-    @router.post('/api/agent/local-ai/unload',dependencies=guard)
-    async def local_ai_unload():
-        await call(local_ai.unload);return local_ai.status()
+    @router.api_route('/api/agent/local-ai/{action:path}', methods=['GET','POST','DELETE'], dependencies=guard)
+    async def retired_engine(action: str):
+        raise HTTPException(410, 'Use Settings > Local AI to manage Ollama models.')
 
     @router.get('/api/agent/strata',dependencies=guard)
     async def strata_state():return strata_bridge.status()
@@ -513,12 +483,6 @@ def agent_router(model_getter,enabled=lambda:True,provider_status=None,voice_tra
 
     @router.post('/api/agent/strata/disconnect',dependencies=guard)
     async def strata_disconnect():return await call(strata_bridge.disconnect)
-
-    @router.delete('/api/agent/local-ai/models/{identifier}',dependencies=guard)
-    async def local_ai_remove(identifier:str,delete:bool=False):return await call(local_ai.remove,identifier,delete)
-
-    @router.post('/api/agent/local-ai/chat',dependencies=guard)
-    async def local_ai_chat(payload:dict):return {'text':await call(local_ai._request_raw,payload.get('messages'))}
 
     @router.post('/api/agent/memory',dependencies=guard)
     async def configure_memory(payload:dict):
