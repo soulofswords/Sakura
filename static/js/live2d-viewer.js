@@ -42,6 +42,11 @@ export default class Live2DViewer {
             v.registerAnimations(settings,Array.isArray(sidecar.animations)?sidecar.animations:[]);
             if(options.live2dRevision)reviseCubismReferences(settings,options.live2dRevision);
             v.vtsSettings=sidecar.vts&&typeof sidecar.vts==='object'?sidecar.vts:null;
+            v.tapAreas=new Map((settings.HitAreas||[]).map(a=>[a.Id,a.Name]));
+            if(v.tapAreas.get('Hair1_WaveOuterL')==='Hair'){
+                for(const id of ['FringeCrown','FringeWingL','FringeWingR','Hair1_WaveOuterR'])v.tapAreas.set(id,'Hair');
+                for(const side of ['L','R'])v.tapAreas.set('Fit_Look15_Hand'+side,'Hand'+side);
+            }
             v.avatar=await PIXI.live2d.Live2DModel.from(settings,{autoUpdate:false,autoInteract:false});
             v.lipSyncIds=[...new Set((settings.Groups||[]).filter(group=>group.Target==='Parameter'&&group.Name==='LipSync').flatMap(group=>Array.isArray(group.Ids)?group.Ids:[]).filter(id=>typeof id==='string'))];
             v.parameterLabels={};
@@ -120,9 +125,34 @@ export default class Live2DViewer {
         Object.assign(this.app.view.style,{position:'absolute',inset:'0',width:'100%',height:'100%',visibility:'hidden'});
         owner.container.append(this.app.view);
         installLive2DControls(this.app.view,owner,this);
+        this.installAreaTaps(this.app.view);
         this.app.view.addEventListener('dblclick',()=>{this.pan={x:0,y:0};this.fit();});
     }
-    hitTestPoint(x,y){
+    installAreaTaps(view){
+        let down=null;
+        const cancel=()=>{down=null;};
+        view.addEventListener('pointerdown',e=>{
+            down=e.button===0 && e.isPrimary && this.tapAreas?.size && this.owner.controls?.enabled!==false
+                ? {x:e.clientX,y:e.clientY,id:e.pointerId,t:e.timeStamp}:null;
+        });
+        view.addEventListener('pointermove',e=>{
+            if(down && Math.hypot(e.clientX-down.x,e.clientY-down.y)>7)cancel();
+        });
+        for(const event of ['pointercancel','lostpointercapture'])view.addEventListener(event,cancel);
+        view.addEventListener('pointerup',e=>{
+            const press=down;cancel();
+            if(!press || press.id!==e.pointerId || e.timeStamp-press.t>450 ||
+               Math.hypot(e.clientX-press.x,e.clientY-press.y)>7)return;
+            const area=this.hitTestPoint(e.clientX,e.clientY,true);
+            if(!area)return;
+            view.dispatchEvent(new CustomEvent('sakura-area-tap',{detail:{area},bubbles:true}));
+            if(this.owner.userTracking || this.owner.vtuberTrackingMode || this.animationsOff)return;
+            const group={Head:'MoodJoy',Body:'MoodSurprise',Hair:'MoodShy',EyeL:'MoodCurious',
+                         EyeR:'MoodCurious',HandL:'MoodLaugh',HandR:'MoodLaugh'}[area];
+            if(group && this.tapAreas.get('Face_Skin')==='Head')this.forceMotion(group);
+        });
+    }
+    hitTestPoint(x,y,areaOnly=false){
         if(!this.avatar || this.avatar.visible===false)return false;
         const rect=this.app.view.getBoundingClientRect();
         if(!rect.width||!rect.height)return false;
@@ -131,7 +161,10 @@ export default class Live2DViewer {
         const world=this.avatar.worldTransform.applyInverse(point);
         const local=internal.localTransform.clone().invert().apply(world);
         const count=core._model?.drawables?.count??core._model?.drawables?.ids?.length??0;
+        let best=null,rank=-1;
         for(let i=0;i<count;i++){
+            const zone=areaOnly?this.tapAreas.get(core._model.drawables.ids[i]):null;
+            if(areaOnly && !zone)continue;
             if(core.getDrawableOpacity(i)<=.02)continue;
             const vertices=internal.getDrawableVertices(i),indices=core.getDrawableVertexIndices(i);
             for(let j=0;j<indices.length;j+=3){
@@ -140,10 +173,15 @@ export default class Live2DViewer {
                 if(Math.abs(area)<1e-8)continue;
                 const side=(u,v)=>(local.x-vertices[u])*(vertices[v+1]-vertices[u+1])-(local.y-vertices[u+1])*(vertices[v]-vertices[u]);
                 const d1=side(a,b),d2=side(b,c),d3=side(c,a);
-                if(!((d1<0||d2<0||d3<0)&&(d1>0||d2>0||d3>0)))return true;
+                if(!((d1<0||d2<0||d3<0)&&(d1>0||d2>0||d3>0))){
+                    if(!areaOnly)return true;
+                    const score=({EyeL:3,EyeR:3,HandL:2,HandR:2,Head:1})[zone]??0;
+                    if(score>rank){rank=score;best=zone;}
+                    break;
+                }
             }
         }
-        return false;
+        return areaOnly?best:false;
     }
     fit(){
         if(!this.avatar)return;
