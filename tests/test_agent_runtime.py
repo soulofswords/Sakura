@@ -433,6 +433,52 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([bool(step.get('auto')) for step in result['steps']],[True,True,False])
         self.assertEqual(result['status'],'awaiting_approval')
         self.assertEqual(result['plan'],'read it, then write')
+    def test_standard_task_answers_from_completed_read_instead_of_looping(self):
+        (self.root/'notes.txt').write_text('mint-407',encoding='utf-8')
+        model=Mock();model.provider='ollama';model.context_length=8192
+        read=json.dumps({'tool':'files.read','arguments':{'path':'notes.txt'},'reason':'Inspect notes'})
+        model._request_raw.side_effect=[read,read,json.dumps({'done':True,'summary':'mint-407'}),
+                                        json.dumps({'verified':True,'reason':'Matches the file'})]
+        result=self.runtime.plan(self.run['id'],model)
+        self.assertEqual(result['status'],'completed')
+        self.assertEqual(result['summary'],'mint-407')
+        self.assertEqual(len(result['steps']),1)
+        self.assertIn('mint-407',model._request_raw.call_args_list[2].args[0][1]['content'])
+        self.assertIn('No tools',model._request_raw.call_args_list[2].args[0][0]['content'])
+    def test_workspace_projection_preserves_approvals_and_checks_saved_file(self):
+        (self.root/'a.txt').write_text('alpha')
+        run=self.runtime.new_run('Read a.txt and write uppercase into out.txt',str(self.root),approval_mode='ask')
+        model=Mock(provider='ollama',context_length=4096)
+        model._request_raw.side_effect=[json.dumps({'tool':'files.read','arguments':{'path':'a.txt'},'reason':'read'}),
+            json.dumps({'checks':'uppercase','content':'ALPHA'}),json.dumps({'verified':True,'reason':'matches'})]
+        for tool in ['files.read','files.text.create']:
+            result=self.runtime.plan(run['id'],model)
+            step=result['steps'][-1]
+            self.assertEqual((step['tool'],step['status']),(tool,'pending'))
+            self.assertFalse((self.root/'out.txt').exists())
+            self.runtime.decide(step['id'],True)
+        self.assertEqual(self.runtime.plan(run['id'],model)['status'],'completed')
+        self.assertEqual((self.root/'out.txt').read_text(),'ALPHA')
+        self.assertIn('ALPHA',model._request_raw.call_args.args[0][1]['content'])
+
+    def test_table_rejects_invented_dates_before_proposal(self):
+        (self.root/'data.txt').write_text('Review due Sunday')
+        run=self.runtime.new_run('Read data.txt and save the task list into work.csv',str(self.root),approval_mode='ask')
+        model=Mock(provider='ollama',context_length=4096)
+        model._request_raw.side_effect=[json.dumps({'tool':'files.read','arguments':{'path':'data.txt'},'reason':'read'}),
+            json.dumps({'checks':'converted','content':'task,due\nreview,2025-02-28'})]
+        step=self.runtime.plan(run['id'],model)['steps'][-1]
+        self.runtime.decide(step['id'],True)
+        with self.assertRaisesRegex(ValueError,'unsupported dates'):
+            self.runtime.plan(run['id'],model)
+        self.assertFalse((self.root/'work.csv').exists())
+
+    def test_numeric_evidence_is_computed_in_source_order(self):
+        facts=self.runtime._numeric_context('Compare a.json to b.json',{'b.json':'{"cost":5}','a.json':'{"cost":11}'})
+        self.assertEqual(facts['b.json minus a.json']['cost'],'-6')
+        facts=self.runtime._numeric_context('Find 20 minutes',{'one':'12:00-14:00','two':'busy 11:45-12:10'})
+        self.assertIn(['12:10','12:30'],facts.values())
+
     def test_auto_continue_off_keeps_every_step_pending(self):
         run=self.runtime.new_run('Read my notes',str(self.root),auto_continue=False)
         model=Mock();model._request_raw.return_value=json.dumps({'tool':'files.list','arguments':{'path':'.'},'reason':'List the folder'})

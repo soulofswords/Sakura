@@ -1077,7 +1077,7 @@ class LLM:
             source_reply = 'code' in response_schema.get('properties', {})
             props=response_schema.get('properties', {})
             comic = (has_images and ('source' in props or 'source' in props.get('A',{}).get('properties',{}))) or 'translations' in props
-            request_payload['options'].update(temperature=0, num_predict=2048 if source_reply else 384 if comic else 160)
+            request_payload['options'].update(temperature=0, num_predict=2048 if source_reply else 384 if comic else 1536 if planning else 160)
             if comic:
                 request_payload['options']['repeat_penalty'] = 1.05
             if source_reply:
@@ -1137,6 +1137,9 @@ class LLM:
                 from ollama_runtime import ensure_default_server
                 if not ensure_default_server(timeout=45, retry=True):
                     raise ValueError('Ollama did not start. Check logs/ollama-local.log and retry.') from exc
+                response = requests.post(chat_url, json=request_payload, timeout=chat_timeout)
+            # Retry only inference, before any proposed action can run.
+            if planning and response.status_code in (500,502,503,504):
                 response = requests.post(chat_url, json=request_payload, timeout=chat_timeout)
             if response.status_code == 400:
                 # Tokenization and image patch counts vary by runtime. Use its
