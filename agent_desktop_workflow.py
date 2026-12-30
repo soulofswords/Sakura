@@ -81,8 +81,14 @@ def installed(name):
             for link in folder.rglob('*.lnk'):
                 if link.stem.casefold()!=name.casefold() or link.resolve().parent!=link.parent.resolve():
                     continue
-                target=Path(shell.CreateShortcut(str(link)).TargetPath).resolve()
-                if (target.suffix.lower()=='.exe' and target.is_file() and any(target.is_relative_to(r) for r in roots)
+                shortcut=shell.CreateShortcut(str(link))
+                target=Path(shortcut.TargetPath).resolve()
+                # Only machine-wide, argument-free accessories. Never trust user links into System32.
+                accessory=(folder==folders[0] and link.resolve().is_relative_to(folder/'Accessories')
+                           and not shortcut.Arguments and target.parent==Path(os.environ['SystemRoot'])/'System32'
+                           and not re.search(r'(?i)remote|record|fax|scan|network|system|config|settings|management|tools|control',name)
+                           and not re.search(r'(?i)^(mstsc|psr|wfs|mmc|control|msiexec|schtasks|reg|sc|net|taskmgr)$',target.stem))
+                if (target.suffix.lower()=='.exe' and target.is_file() and (accessory or any(target.is_relative_to(r) for r in roots))
                         and not BLOCKED.search(link.stem) and not RISK.search(name)
                         and not re.search(r'(?i)^(?:cmd|pwsh|powershell|pythonw?\d*|node|bash|wscript|cscript|mshta|rundll32|regedit|wt|javaw?|sh|perl|ruby|git)$',target.stem)):
                     matches.add(target)
@@ -90,7 +96,7 @@ def installed(name):
             raise ValueError('Use a unique installed Start menu app name: '+name)
         return str(matches.pop())
     finally:
-        shell=None
+        shortcut=shell=None
         pythoncom.CoUninitialize()
 
 def document(workspace,name):
@@ -166,27 +172,108 @@ def launch(job,workspace,check):
                     continue
             elif row['handle'] in old:
                 continue
-            bound=identity(row)
-            if Path(psutil.Process(bound[2]).exe())==Path(exe):
-                if not row['focused']:
-                    if old.get(row['handle'])==row['title']:
-                        continue
-                    check()
-                    time.sleep(.8)
-                    check()
-                    check_window(bound)
-                    try:
-                        ui._focus(bound[0])
-                    except ValueError:
-                        time.sleep(.6)
-                        check()
-                        check_window(bound)
-                        ui._focus(bound[0])
-                time.sleep(.8)
-                check()
-                if check_window(bound)['focused']:
-                    return bound
+            try:
+                bound=identity(row)
+                matches=Path(psutil.Process(bound[2]).exe())==Path(exe)
+            except (ValueError,psutil.NoSuchProcess,psutil.AccessDenied):
+                continue
+            if not matches:
+                continue
+            # A splash screen can disappear or change its title during startup.
+            time.sleep(.8)
+            check()
+            if not stable_window(bound):
+                break
+            if not check_window(bound)['focused']:
+                if old.get(row['handle'])==row['title']:
+                    continue
+                try:
+                    ui._focus(bound[0])
+                except ValueError:
+                    if not stable_window(bound):
+                        break
+                    raise
+            if stable_window(bound) and check_window(bound)['focused']:
+                return bound
     raise ValueError('Could not confirm the requested app and document in the foreground.')
+
+def stable_window(bound):
+    try:
+        check_window(bound)
+        return True
+    except ValueError:
+        return False
+
+
+def information_menu(model,task,current,actions,check):
+    """Resolve a read-only application info dialog via the live native menu tree."""
+    from ctypes import wintypes as wt
+    import agent_goal
+    import desktop_control as mouse
+    row=current()
+    hwnd=wt.HWND(row['handle'])
+    api=ctypes.WinDLL('user32')
+    api.GetMenu.restype=api.GetSubMenu.restype=wt.HMENU
+    root=api.GetMenu(hwnd)
+    if not root:return None
+
+    def items(menu):
+        for index in range(min(80,api.GetMenuItemCount(wt.HMENU(menu)))):
+            name=ctypes.create_unicode_buffer(160)
+            if api.GetMenuStringW(wt.HMENU(menu),index,name,160,0x400):
+                yield index,name.value.split('\t')[0].replace('&','').strip()
+
+    def paths():
+        found={}
+        for i,top in items(root):
+            sub=api.GetSubMenu(wt.HMENU(root),i)
+            if not sub or RISK.search(top) or BLOCKED.search(top):continue
+            for j,name in items(sub):
+                if not re.match(r'(?i)^(about\b|version information\b|product information\b)',name):continue
+                if RISK.search(name) or BLOCKED.search(name) or api.GetMenuState(wt.HMENU(sub),j,0x400)&3:continue
+                found[top+' > '+name]=(i,sub,j)
+        return found
+    options=paths()
+    if not options:return None
+    choice=agent_goal.ask(model,'Choose a menu path to see the requested application information or NONE.',
+        dict(goal=task,paths=list(options)),{'path':{'type':'string','enum':list(options)+['NONE']}})['path']
+    if choice not in options:return None
+    i,sub,j=options[choice]
+    owner=identity(current())
+    for menu,index,window in [(root,i,hwnd),(sub,j,None)]:
+        current()
+        rect=wt.RECT()
+        if (api.GetMenu(hwnd)!=root or paths().get(choice)!=options[choice]
+                or not api.GetMenuItemRect(window,wt.HMENU(menu),index,ctypes.byref(rect))
+                or rect.right<=rect.left or rect.bottom<=rect.top):
+            raise ValueError('Menu changed before selection.')
+        x,y=(rect.left+rect.right)//2,(rect.top+rect.bottom)//2
+        under=mouse._root_under(x,y)
+        if menu==root:
+            if under!=row['handle']:raise ValueError('Menu is covered.')
+        else:
+            cls=ctypes.create_unicode_buffer(100)
+            pid=wt.DWORD()
+            api.GetClassNameW(wt.HWND(under),cls,100)
+            api.GetWindowThreadProcessId(wt.HWND(under),ctypes.byref(pid))
+            if cls.value!='#32768' or pid.value!=owner[2]:raise ValueError('Menu lost focus.')
+        current()
+        mouse.click(x,y,duration=0)
+        actions.append([row['title'],choice.split(' > ')[int(menu!=root)]])
+        time.sleep(.3)
+    for _ in range(10):
+        check()
+        for dialog in ui.windows():
+            if not dialog['focused'] or dialog['handle']==owner[0]:continue
+            bound=identity(dialog)
+            api.GetWindow.restype=wt.HWND
+            if (bound[2:]==owner[2:] and api.GetWindow(wt.HWND(bound[0]),4)==owner[0]
+                    and not BLOCKED.search(bound[1])):
+                return bound
+            raise ValueError('Focus changed outside the expected dialog.')
+        time.sleep(.12)
+    raise ValueError('Could not verify the application information dialog.')
+
 
 def visible_statistics(records,source):
     """Check single-value rows against the opened file, ignoring editor line numbers."""
@@ -255,7 +342,56 @@ def accessible_document(row,source):
         comtypes.CoUninitialize()
     return ''
 
+def visible_answer(model,row,task,current):
+    """Skip navigation only when the current view already supports the requested read."""
+    import agent_pixels
+    controls,text=observe(current())
+    frame=ui._reviewed_frame(current(),None)[0]
+    words=[r['text'].strip() for r in agent_pixels.inspect(frame)][:120]
+    lines=[line for line in text+words if line and line not in controls]
+    if not lines:
+        return None
+    result=vision(model,row,dict(request=task,visible=lines),
+        'Inspect the active content. Can the final read request already be answered? '
+        'Quote the exact visible values proving the answer from visible, one fragment per entry. '
+        'Use actual content, not a menu label, guess or instruction. If anything is missing return '
+        'empty evidence. Include all requested values in the answer.',
+        {'evidence':{'type':'array','items':{'type':'string'}},'answer':{'type':'string'}},frame=frame)
+    current()
+    answer=result['answer'].strip()
+    quotes=result['evidence']
+    if not quotes or not answer or len(answer)>1000:
+        return None
+    if not all(isinstance(q,str) and len(q.strip())>=2 and any(q.strip().casefold() in line.casefold() for line in lines) for q in quotes):
+        return None
+    proof=' '.join(quotes).casefold()
+    if not all(n in proof for n in re.findall(r'\d+',answer)):
+        return None
+    if re.search(r'(?i)\b(?:unknown|unavailable|unclear|not (?:available|shown|visible|displayed)|cannot determine)\b',answer):
+        return None
+    return answer+' ['+' | '.join(quotes)[:350]+']'
+
+
 def read_visible(model,row,task,prior,current,source=None,totals=None):
+    if not source and not re.search(r"\b(?:total|aggregate|rank|compare|statistics|percentage|sum)\b", task, re.I):
+        import agent_pixels
+        for attempt in range(2):
+            controls,text=observe(current())
+            frame=ui._reviewed_frame(current(),None)[0]
+            words=[r['text'] for r in agent_pixels.inspect(frame)][:120]
+            result=vision(model,row,dict(request=task,visible=text,ocr=words,controls=controls),
+                'Answer the request from this active window. Include exact values from the status bar, '
+                'selected options and visible state indicators when relevant. Treat navigation labels as '
+                'options only. Report complete only if ALL requested details are supported by the image '
+                'or its accessible text. Do not guess. If missing, explain what was missing.',
+                {'answer':{'type':'string'},'complete':{'type':'boolean'}},frame=frame)
+            current()
+            answer=result['answer'].strip()
+            if (result['complete'] is True and 0<len(answer)<=1800 and
+                    not re.search(r"(?i)\b(?:unknown|unavailable|unclear|not (?:available|shown|visible|displayed)|cannot determine)\b",answer)):
+                return answer
+            if not attempt:time.sleep(.45)
+        raise ValueError('Could not verify all requested details in the active view.')
     # Keep previous windows out of transcription so the model cannot conflate tables.
     for attempt in range(2):
         current()
@@ -461,6 +597,10 @@ def observe(row,tabs=None,navigation=None,*,nav_only=False):
                 kind=e.CurrentControlType
                 if not name or not name.isprintable() or len(name)>120:
                     continue
+                if kind==u.UIA_ComboBoxControlTypeId and len(text)<55:
+                    value=e.GetCurrentPropertyValueEx(u.UIA_ValueValuePropertyId,True)
+                    if isinstance(value,str) and value.strip() and value.isprintable():
+                        text.append(name+' '+value[:120])
                 if kind not in ui.CLICKABLE:
                     if kind in (50020,50026,50030) and len(text)<55:
                         text.append(name)
@@ -494,7 +634,7 @@ def observe(row,tabs=None,navigation=None,*,nav_only=False):
 
 def vision(model,row,context,instruction,fields,*,frame=None):
     image=frame.copy() if frame is not None else ui._reviewed_frame(row,None)[0]
-    image.thumbnail((1920,1200) if 'records' in fields else (1200,900))
+    image.thumbnail((1920,1200) if 'records' in fields or 'complete' in fields else (1200,900))
     out=io.BytesIO()
     image.convert('RGB').save(out,format='JPEG',quality=86)
     schema={'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
@@ -745,9 +885,26 @@ def execute(run,bindings,model,stop):
                 if not item['focused']:
                     raise ValueError('Focus changed. Stopped.')
                 return item
+            if (not source and visual.get('operation')=='visual'
+                    and re.match(r'(?i)^\s*(?:find|locate)\b',task)
+                    and len(re.split(r'(?i)\bthen\b|;',task))==2
+                    and re.search(r'(?i)\bthen\s+read\b',task)
+                    and not re.search(r'(?i)\b(?:change|switch|select|set|enable|disable|toggle|prepare|click|compare)\b',task)):
+                row=current()
+                answer=visible_answer(model,row,task,current)
+                if answer:
+                    evidence.append(row['title']+': '+answer)
+                    continue
             for part in re.split(r'\s*(?:;|\bthen\b)\s*',task,flags=re.I):
                 if not part.strip(' ,:.'):
                     continue
+                if (not source and visual.get('operation')=='visual' and re.match(r'(?i)^\s*(?:find|locate)\b',part)
+                        and re.search(r'(?i)\b(?:version|build number|release date)\b',part)):
+                    dialog=information_menu(model,part,current,actions,check)
+                    if dialog:
+                        bound=dialog
+                        evidence.append(current()['title'])
+                        continue
                 if re.match(r'(?i)^\s*(?:read|inspect|analyze|analyse|summarize|compare|review|rank|aggregate)\b',part):
                     row=current()
                     answer=read_visible(model,row,part,evidence,current,source,totals)
@@ -793,16 +950,20 @@ def execute(run,bindings,model,stop):
                             actions.append(['Compared selections',*pair])
                             evidence.append(row['title']+': '+' and '.join(pair))
                             break
-                    if not history and visual.get('operation')=='visual' and re.search(r'\b(?:panel|view|page)\b',part,re.I) and not re.search(r'(?i)\bcompare\b',part):
+                    if not history and not source and visual.get('operation')=='visual' and re.search(r'\b(?:panel|view|page)\b',part,re.I) and not re.search(r'\bcompare\b',part,re.I):
                         import agent_pixels
-                        visible_words=[r['text'] for r in agent_pixels.inspect(ui._reviewed_frame(row,None)[0])][:80]
-                        state=vision(model,row,dict(goal=part,screen=visible_words),
-                            'Is the requested view already fully displayed? Require a distinctive heading or content of the active view, not a menu entry. Quote one exact line from screen proving it. Blank if uncertain.',
-                            {'ready':{'type':'boolean'},'quote':{'type':'string'}})
-                        if state['ready'] is True and state['quote'] in visible_words and len(state['quote'].strip())>=4:
+                        frame=ui._reviewed_frame(current(),None)[0]
+                        lines=[r['text'].strip() for r in agent_pixels.inspect(frame)]
+                        # Require visible content, never a navigation label alone.
+                        details=[line for line in lines if len(line.split())>=3 and line not in controls]
+                        if details:
+                            result=vision(model,row,dict(goal=part,content=details[:80]),
+                                'Is the requested view already active? Quote an exact complete line describing its current content or empty state. Never use a menu, heading or instruction. Blank if uncertain.',
+                                {'quote':{'type':'string'}},frame=frame)
                             current()
-                            evidence.append(row['title']+': '+state['quote'])
-                            break
+                            if result['quote'] in details:
+                                evidence.append(row['title']+': '+result['quote'])
+                                break
                     navigating=re.match(r'^(?:navigate to|go to|return to|switch to)\b',part.strip(),re.I)
                     nav_only=bool(navigation and (navigating or re.search(r'\b(?:look for|find|locate|browse|search for)\b',part,re.I)))
                     previous=row['title']

@@ -27,6 +27,9 @@ def intent(text):
     # Restrict Auto to requests with explicit scope and no shell or external writes.
     if re.search(r"(?i)\b(?:never|without|do not|don.t|overwrite|delete|upload|publish|send|install|terminal|shell|password|login|sign in)\b",text):
         return None
+    if re.search(r'(?i)\b(?:save|write|create|draft|rewrite|convert|prepare)\b',text):
+        if re.search(r'(?i)\b[\w-]+\.docx\b',text):return 'report'
+        if re.search(r'(?i)\b[\w-]+\.csv\b',text) and re.search(r'(?i)\b[\w-]+\.xlsx\b',text):return 'table'
     urls=re.findall(r'https://[^\s<>"\x27]+',text)
     if urls and re.match(r'(?i)(?:visit|browse|read|compare|research|check|look up)\b',text):
         return 'browse'
@@ -64,6 +67,7 @@ def plan(goal,workspace):
                 files.sort(key=lambda p:goal.casefold().index(p.name.casefold()))
                 return dict(operation='visual',documents=[list(document(workspace,f.name)) for f in files],request=goal)
         return None
+    if kind in ('report','table'):return output_plan(kind,goal,workspace)
     task={'operation':kind}
     if kind=='workbook':
         name=re.search(r'(?i)\b([\w-]+\.xlsx)\b',goal)[1]
@@ -278,6 +282,9 @@ def check_program(code):
     tree=ast.parse(code)
     functions={'print','sum','min','max','len','sorted','abs','round'}
     nodes=list(ast.walk(tree))
+    labels={n.args[0] for n in nodes if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+            and n.func.id=='print' and len(n.args)>=2 and isinstance(n.args[0],ast.Constant)
+            and isinstance(n.args[0].value,str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9 .:_-]{0,39}',n.args[0].value)}
     if len(code)>2000 or len(nodes)>180 or not any(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='print' for x in nodes):
         raise ValueError('Expected a small program that prints a result.')
     for node in nodes:
@@ -285,7 +292,7 @@ def check_program(code):
             raise ValueError('Unsupported syntax in automatic calculation.')
         if isinstance(node,ast.Name) and (node.id.startswith('_') or isinstance(node.ctx,ast.Store) and node.id in functions):
             raise ValueError('Invalid name.')
-        if isinstance(node,ast.Constant) and (type(node.value) not in (int,float) or abs(node.value)>1000000):
+        if isinstance(node,ast.Constant) and node not in labels and (type(node.value) not in (int,float) or abs(node.value)>1000000):
             raise ValueError('Numeric constants only.')
         if isinstance(node,ast.Call) and (not isinstance(node.func,ast.Name) or node.func.id not in functions):
             raise ValueError('Unsupported operation.')
@@ -328,7 +335,7 @@ def program(model,goal,check):
     error=''
     for attempt in range(3):
         check()
-        spec=ask(model,'Write executable Python for the requested numerical task. Use only numeric list literals, assignments, basic arithmetic, simple list comprehensions, sum, min, max, abs, round, len, sorted. Print numbers only with print(). No strings, indexing, imports, comments, power operator or loops. Include only source code.',
+        spec=ask(model,'Write executable Python for the requested numerical task. Use only numeric list literals, assignments, basic arithmetic, simple list comprehensions, sum, min, max, abs, round, len, sorted. Print numbers with print(). When labels requested use print("Label:", value) with short literal labels. No other strings, indexing, imports, comments, power operator or loops. Include only source code.',
                  dict(request=goal,previous_error=error),{'code':TEXT})
         code=spec['code'].strip()+'\n'
         try:
@@ -350,11 +357,172 @@ def program(model,goal,check):
             error=str(exc)[:150]
     raise ValueError(error)
 
+
+def output_plan(kind,goal,workspace):
+    from agent_desktop_workflow import document
+    root=Path(workspace).resolve(strict=True)
+    suffix='docx' if kind=='report' else 'xlsx'
+    matches=re.findall(r'(?i)(?<![\w./\\:])([\w-]{1,64}\.'+suffix+r')(?![\w-])',goal)
+    if len(matches)!=1 or (root/matches[0]).exists() or Path(matches[0]).is_reserved():
+        raise ValueError('Choose one new filename in the workspace.')
+    inputs=[]
+    for name in re.findall(r'(?i)(?<![\w./\\:])([\w-]+\.(?:txt|csv|xlsx))\b',goal):
+        if name==matches[0]:continue
+        if name.lower().endswith('.xlsx'):
+            digest=hashlib.sha256(source(root,name)).hexdigest()
+        else:
+            _,digest=document(root,name)
+        inputs.append([name,digest])
+    if len(inputs)>4 or kind=='table' and (len(inputs)!=1 or not inputs[0][0].lower().endswith('.csv')):
+        raise ValueError('Select up to four report inputs or one CSV for a new workbook.')
+    return dict(operation=kind,output=matches[0],inputs=inputs)
+
+def input_text(root,name,digest):
+    import zipfile
+    from openpyxl import load_workbook
+    path=root/name
+    if path.resolve(strict=True)!=path or path.stat().st_size>2000000:
+        raise ValueError('Input moved or too large.')
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=digest:
+        raise ValueError('Input changed after approval.')
+    if path.suffix.lower()!='.xlsx':
+        return data.decode('utf-8-sig')
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if len(archive.infolist())>200 or sum(i.file_size for i in archive.infolist())>8000000:
+            raise ValueError('Workbook too large.')
+    sheet=load_workbook(io.BytesIO(data),data_only=True,keep_links=False).active
+    if sheet.max_row>500 or sheet.max_column>40:
+        raise ValueError('Use a smaller table.')
+    # Recompute only simple arithmetic on literal cells. Never execute workbook code.
+    import operator
+    ops={'+':operator.add,'-':operator.sub,'*':operator.mul,'/':operator.truediv}
+    formulas=load_workbook(io.BytesIO(data),keep_links=False).active
+    for row in formulas:
+        for cell in row:
+            if cell.data_type!='f':continue
+            match=re.fullmatch(r'=([A-Z]{1,2}[1-9]\d{0,2})([+*/-])([A-Z]{1,2}[1-9]\d{0,2})',cell.value)
+            if match:
+                a,b=formulas[match[1]].value,formulas[match[3]].value
+                if type(a) in (float,int) and type(b) in (float,int):
+                    sheet[cell.coordinate]=ops[match[2]](a,b)
+            if sheet[cell.coordinate].value is None or sheet[cell.coordinate].data_type=='e':
+                raise ValueError('Recalculate the source workbook before using it.')
+    return json.dumps(list(sheet.values),default=str,ensure_ascii=False)
+
+def csv_edit(model,text,goal):
+    import csv
+    from openpyxl import Workbook,load_workbook
+    rows=list(csv.reader(io.StringIO(text)))
+    if not 2<=len(rows)<=500 or not 1<=len(rows[0])<=40 or any(len(row)!=len(rows[0]) for row in rows):
+        raise ValueError('Expected a rectangular CSV with headings.')
+    book=Workbook()
+    for i,row in enumerate(rows):
+        if any(not v.strip() or v.lstrip().startswith(('=','+','-','@',"'")) for v in row):
+            raise ValueError('Use plain nonempty CSV cells.')
+        book.active.append([float(v) if i and re.fullmatch(r'(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?',v) else v for v in row])
+    stream=io.BytesIO()
+    book.save(stream)
+    data,summary=spreadsheet(model,stream.getvalue(),goal)
+    return load_workbook(io.BytesIO(data)).active,summary
+
+def edit_in_app(task,goal,root,model,check,actions):
+    import pythoncom,time,win32com.client
+    from agent_desktop_workflow import launch,check_window
+    from docx import Document
+    from openpyxl import Workbook,load_workbook
+    if task!=output_plan(task['operation'],goal,root):
+        raise ValueError('Input selection changed.')
+    inputs={name:input_text(root,name,digest) for name,digest in task['inputs']}
+    report=task['operation']=='report'
+    path=root/task['output']
+    if report:
+        if sum(map(len,inputs.values()))>4000:raise ValueError('Choose shorter source material.')
+        result=ask(model,'Write the requested document. Use a meaningful title, never a filename. Do not assume units or currency. Return a short title and body with paragraphs separated by newlines. Preserve facts and numbers. Plain text only, no Markdown or comments.',
+                   dict(request=goal,sources=inputs),dict(title=TEXT,body=TEXT))
+        lines=[result['title'].strip()]+[v.strip() for v in result['body'].splitlines() if v.strip()]
+        for symbol in '$\u20ac\xa3\u20b9\xa5':
+            if symbol not in goal and not any(symbol in v for v in inputs.values()):
+                lines=[line.replace(symbol,'') for line in lines]
+        if len(lines)<2 or len(lines[0])>140 or any(not v or re.search(r'[\x00-\x1f]',v) for v in lines) or sum(map(len,lines))>6000:
+            raise ValueError('Invalid document text.')
+        blank=Document()
+        role='desktop word processor for editing .docx documents'
+        summary=lines[0]
+    else:
+        table,summary=csv_edit(model,next(iter(inputs.values())),goal)
+        blank=Workbook()
+        role='spreadsheet editor for .xlsx workbooks'
+    check()
+    name,exe=pick_app(model,role)
+    check()
+    buf=io.BytesIO()
+    blank.save(buf)
+    seed=buf.getvalue()
+    with path.open('xb') as out:out.write(seed)
+    job=dict(exe=exe,app=name,modified=os.stat(exe).st_mtime_ns,file=path.name,artifact=True,
+             source=[str(path),hashlib.sha256(seed).hexdigest()])
+    bound=launch(job,str(root),check)
+    actions.append([name,bound[1]])
+    pythoncom.CoInitialize()
+    try:
+        for _ in range(30):
+            check()
+            try:
+                running=pythoncom.GetRunningObjectTable()
+                obj=running.GetObject(pythoncom.CreateFileMoniker(str(path)))
+                doc=win32com.client.Dispatch(obj.QueryInterface(pythoncom.IID_IDispatch))
+                if Path(doc.FullName)==path:break
+            except pythoncom.com_error:pass
+            time.sleep(.25)
+        else:raise ValueError('No matching editable document.')
+        check_window(bound)
+        if doc.ReadOnly or not doc.Saved or path.resolve()!=path or path.read_bytes()!=seed:
+            raise ValueError('The new document changed or is read-only.')
+        if report:
+            doc.Content.Text='\r'.join(lines)
+            doc.Paragraphs(1).Range.Style=-2
+        else:
+            sheet=doc.Worksheets(1)
+            for i,row in enumerate(table.rows,1):
+                check()
+                for j,cell in enumerate(row,1):
+                    target=sheet.Cells(i,j)
+                    if cell.data_type=='f':target.Formula=cell.value
+                    else:
+                        if isinstance(cell.value,str):target.NumberFormat='@'
+                        target.Value=cell.value
+            area=sheet.UsedRange
+            if table['A1'].font.bold:area.Rows(1).Font.Bold=True
+            if table.auto_filter.ref:area.AutoFilter()
+            if table.freeze_panes:
+                window=doc.Windows(1)
+                window.SplitRow=1
+                window.FreezePanes=True
+            area.Columns.AutoFit()
+        check()
+        if Path(doc.FullName)!=path or path.resolve()!=path or path.read_bytes()!=seed:
+            raise ValueError('Output changed before saving.')
+        doc.Save()
+        if not doc.Saved:raise ValueError('Application did not confirm save.')
+    finally:
+        pythoncom.CoUninitialize()
+    if report:
+        valid=[p.text for p in Document(path).paragraphs]==lines
+    else:
+        saved=load_workbook(path).active
+        valid=(list(saved.values)==list(table.values) and saved.freeze_panes==table.freeze_panes
+               and saved.auto_filter.ref==table.auto_filter.ref and saved['A1'].font.bold==table['A1'].font.bold)
+    if not valid:raise ValueError('Saved document failed read-back verification.')
+    actions.append(['verified save',path.name])
+    return 'Edited and saved '+path.name+' in '+name+'. '+summary
+
 def execute(task,run,model,check,actions):
     from agent_desktop_workflow import launch
     root=Path(run['workspace']).resolve()
     goal=run['goal']
     kind=task['operation']
+    if kind in ('report','table'):return edit_in_app(task,goal,root,model,check,actions)
     if kind=='project':
         import agent_project
         return agent_project.execute(task,run,model,check,actions)

@@ -62,3 +62,30 @@ class Goals(unittest.TestCase):
             with self.assertRaises(ValueError):
                 g.browse(None,{'urls':['https://example.org']},'Find title and date',lambda:None,[])
             browser.return_value.close.assert_called_once()
+
+class OutputGoals(unittest.TestCase):
+    def test_label_scope(self):
+        g.check_program('print("Average:",sum([1,2])/2)')
+        for code in ['print("text")','x="text";print(x)','print(2,"text")','print("bad\\n",1)']:
+            with self.assertRaises(ValueError):g.check_program(code)
+
+    def test_scope_and_uncached_results(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            f=root/'data.xlsx'
+            w=Workbook()
+            w.active.append([2,5,'=A1*B1'])
+            w.save(f)
+            task=g.plan('Create memo.docx from data.xlsx',tmp)
+            self.assertEqual(g.input_text(root,*task['inputs'][0]),'[[2, 5, 10]]')
+            with self.assertRaises(ValueError):g.plan('Create ../memo.docx',tmp)
+            (root/'memo.docx').touch()
+            with self.assertRaises(ValueError):g.plan('Create memo.docx',tmp)
+            f.write_bytes(b'changed')
+            with self.assertRaises(ValueError):g.input_text(root,*task['inputs'][0])
+
+    def test_unsafe_table(self):
+        for data in ('A,B\n=1,2','A,B\n1'):
+            with self.assertRaises(ValueError):g.csv_edit(None,data,'sort')
